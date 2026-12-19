@@ -304,10 +304,46 @@ class GstActivity : AppCompatActivity() {
         }) { queue(it) }
     }
 
+    /**
+     * Jo bill poora aur sahi padha gaya (GSTIN, number, date, HSN, tax sab mel khaate) wo seedha jud jaata hai.
+     * Sirf jisme kuch kami ho, uski check screen khulti hai.
+     */
     private fun queue(invs: List<Gst.Inv>) {
         if (invs.isEmpty()) { toast("Isme koi bill nahi mila"); return }
-        pending.addAll(invs)
+        r1 = Gst.load(this)
+        var auto = 0
+        var replaced = 0
+        val needs = mutableListOf<Gst.Inv>()
+        for (v in invs) {
+            val own = r1.gstin.ifEmpty { v.seller }
+            if (v.notes.isBlank() && Gst.invProblems(v, own).isEmpty()) {
+                if (addInv(v)) replaced++
+                r1.autoGstin()
+                auto++
+            } else needs += v
+        }
+        if (auto > 0) {
+            saveAuto()
+            toast("✅ $auto bill seedhe jud gaye" +
+                (if (replaced > 0) " ($replaced pehle se the, naye se badle)" else "") +
+                (if (needs.isNotEmpty()) "\n${needs.size} bill me kuch kami hai, check kar lijiye" else ""))
+        }
+        pending.addAll(needs)
         next()
+    }
+
+    /** true = is number ka bill pehle se tha aur badla gaya */
+    private fun addInv(v: Gst.Inv): Boolean {
+        val dup = r1.invs.indexOfFirst { it.inum.isNotBlank() && it.inum.equals(v.inum, true) }
+        return if (dup >= 0) { r1.invs[dup] = v; true } else { r1.invs += v; false }
+    }
+
+    private fun saveAuto() {
+        val had = gstinEt.text.toString().trim().uppercase()
+        r1.autoGstin()
+        r1.autoFp()
+        Gst.save(this, r1)
+        if (r1.gstin != had) gstinEt.setText(r1.gstin)
     }
 
     private fun next() {
@@ -333,18 +369,10 @@ class GstActivity : AppCompatActivity() {
             val v = Gst.Inv.from(JSONObject(data.getStringExtra(InvoiceActivity.EXTRA_INV) ?: "{}"))
             if (index >= 0 && index < r1.invs.size) {
                 r1.invs[index] = v
-            } else {
-                val dup = r1.invs.indexOfFirst { it.inum.isNotBlank() && it.inum.equals(v.inum, true) }
-                if (dup >= 0) {
-                    r1.invs[dup] = v
-                    toast("Bill ${v.inum} pehle se tha — naye se badal diya")
-                } else r1.invs += v
+            } else if (addInv(v)) {
+                toast("Bill ${v.inum} pehle se tha — naye se badal diya")
             }
-            val had = r1.gstin
-            r1.autoGstin()
-            if (r1.gstin != had) gstinEt.setText(r1.gstin)
-            r1.autoFp()
-            Gst.save(this, r1)
+            saveAuto()
         }
         if (index < 0) next() else refresh()
     }
