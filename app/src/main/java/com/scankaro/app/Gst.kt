@@ -105,14 +105,17 @@ object Gst {
         var calc: String = "",
         /** taxable ke bahar jo rakam bill value me judi: freight, packing, round off (+), discount (-) */
         var other: Double = 0.0,
-        var otherLabel: String = ""
+        var otherLabel: String = "",
+        var rcm: Boolean = false,
+        /** "" = sale invoice; warna credit note / debit note / challan (R1 me nahi jodte) */
+        var kind: String = ""
     ) {
         fun isB2B(own: String) = gstinOk(buyer) && !buyer.equals(own, true)
         fun txval() = lines.sumOf { it.txval }
         fun tax() = lines.sumOf { it.tax() }
 
         fun toJson(): JSONObject = JSONObject().put("seller", seller).put("buyer", buyer).put("party", party)
-            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes).put("calc", calc).put("other", other).put("otherLabel", otherLabel)
+            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes).put("calc", calc).put("other", other).put("otherLabel", otherLabel).put("rcm", rcm)
             .put("lines", JSONArray().apply { lines.forEach { put(it.toJson()) } })
 
         companion object {
@@ -122,7 +125,7 @@ object Gst {
                     o.optString("seller"), o.optString("buyer"), o.optString("party"), o.optString("inum"),
                     o.optString("idt"), o.optString("pos"), o.optDouble("value", 0.0),
                     MutableList(arr.length()) { Line.from(arr.getJSONObject(it)) }, o.optString("notes"), o.optString("calc"),
-                    o.optDouble("other", 0.0), o.optString("otherLabel")
+                    o.optDouble("other", 0.0), o.optString("otherLabel"), o.optBoolean("rcm", false)
                 )
             }
         }
@@ -158,11 +161,38 @@ object Gst {
         R1()
     }
 
+    private fun clientFile(c: Context, gstin: String) = File(c.filesDir, "r1_client_${gstin.uppercase()}.json")
+
     fun save(c: Context, r: R1) {
         val o = JSONObject().put("gstin", r.gstin).put("fp", r.fp).put("fpManual", r.fpManual)
             .put("invs", JSONArray().apply { r.invs.forEach { put(it.toJson()) } })
-        r1File(c).writeText(o.toString())
+        val txt = o.toString()
+        r1File(c).writeText(txt)
+        // har client ka return alag bhi rakho, taaki client badalne pe kuch na khoye
+        if (gstinOk(r.gstin)) clientFile(c, r.gstin).writeText(txt)
     }
+
+    /** Saare client jinka return app me hai: GSTIN → (bill, mahina) */
+    fun clients(c: Context): List<Triple<String, Int, String>> =
+        (c.filesDir.listFiles { f -> f.name.startsWith("r1_client_") } ?: emptyArray()).mapNotNull { f ->
+            try {
+                val o = JSONObject(f.readText())
+                Triple(o.optString("gstin"), o.optJSONArray("invs")?.length() ?: 0, o.optString("fp"))
+            } catch (e: Exception) { null }
+        }.sortedBy { it.first }
+
+    /** Doosre client pe jaana: abhi wala sambhal kar, us client ka return kholna (na ho to naya) */
+    fun switchTo(c: Context, current: R1, gstin: String): R1 {
+        save(c, current)
+        val f = clientFile(c, gstin)
+        val r = if (gstin.isNotEmpty() && f.exists()) try {
+            r1File(c).writeText(f.readText()); load(c)
+        } catch (e: Exception) { R1(gstin = gstin) } else R1(gstin = gstin)
+        save(c, r)
+        return r
+    }
+
+    fun deleteClient(c: Context, gstin: String) { clientFile(c, gstin).delete() }
 
     // ---------------- Bill padhna ----------------
 
@@ -292,36 +322,96 @@ object Gst {
         if (rt == 0.0 && tax > 0 && (tx ?: 0.0) > 0) rt = (cg + sg + ig) / tx!! * 100
         rt = nearRate(rt)
 
+        // Rate-wise tax table (Busy/Tally): "Tax Rate | Taxable | CGST | SGST | Total" ke neeche "5% ..." "18% ..."
+        // index: 0 taxable, 1 igst, 2 cgst, 3 sgst, 4 cess
+        val groups = LinkedHashMap<Double, DoubleArray>()
+        run {
+            val hi = lines.indexOfFirst { Regex("taxable", IC).containsMatchIn(it) && Regex("\\b(cgst|igst)\\b", IC).containsMatchIn(it) }
+            if (hi < 0) return@run
+            val h = lines[hi].lowercase()
+            val cols = listOf(
+                0 to Regex("taxable"), 2 to Regex("\\bcgst"), 3 to Regex("\\b(sgst|utgst)"),
+                1 to Regex("\\bigst"), 4 to Regex("\\bcess"), -1 to Regex("total\\s*tax|tax\\s*amount|total")
+            ).mapNotNull { (k, r) -> r.find(h)?.let { k to it.range.first } }.sortedBy { it.second }.map { it.first }
+            for (k in hi + 1 until minOf(lines.size, hi + 10)) {
+                val m = Regex("^\\s*(\\d+(?:\\.\\d+)?)\\s*%\\s+(.*)$").find(lines[k]) ?: break
+                val vs = MONEY.findAll(m.groupValues[2]).map { num(it.value) }.toList()
+                if (vs.size < 2) break
+                val r = nearRate(m.groupValues[1].toDouble())
+                val g = groups.getOrPut(r) { DoubleArray(5) }
+                cols.forEachIndexed { j, c -> if (c >= 0 && j < vs.size) g[c] = r2(g[c] + vs[j]) }
+            }
+            // jaanch: har rate ka tax rate ke hisaab se ho, warna table pe bharosa mat karo
+            if (groups.any { (r, g) -> abs(g[0] * r / 100 - (g[1] + g[2] + g[3])) > max(1.5, g[0] * 0.003) }) groups.clear()
+        }
+        if (groups.isEmpty()) groups[rt] = doubleArrayOf(tx ?: 0.0, ig, cg, sg, cs)
+        else if (tx == null || groups.size > 1) tx = r2(groups.values.sumOf { it[0] })
+
         // Items: "1. Naam ... HSN qty unit ... amount"
-        class It(val name: String, val hsn: String, val qty: Double, val uqc: String, val w: Double)
+        class It(val name: String, val hsn: String, val qty: Double, val uqc: String, val w: Double, var rt: Double?)
         val items = mutableListOf<It>()
         val irx = Regex("^\\s*\\d{1,3}[.)]?\\s+(.+?)\\s+(\\d{4}|\\d{6}|\\d{8})\\b(?:\\s+(\\d+(?:\\.\\d+)?)\\s*([A-Za-z][A-Za-z.]{0,9})?)?")
         for (l in lines) {
             val m = irx.find(l) ?: continue
             val ms = MONEY.findAll(l).toList()
             if (ms.isEmpty()) continue
+            // item ki line me rate: "18%" ya "9% 9%"
+            val ps = Regex("(\\d+(?:\\.\\d+)?)\\s*%").findAll(l).mapNotNull { it.groupValues[1].toDoubleOrNull() }.filter { it > 0 }.toList()
+            val lr = when {
+                ps.size >= 2 && ps[0] == ps[1] && groups.containsKey(ps[0] * 2) -> ps[0] * 2
+                else -> ps.firstOrNull { groups.containsKey(it) }
+            }
             items += It(
                 m.groupValues[1].trim().take(60), m.groupValues[2], m.groupValues[3].toDoubleOrNull() ?: 0.0,
-                normUqc(m.groupValues[4]), num(ms.last().value)
+                normUqc(m.groupValues[4]), num(ms.last().value), lr
             )
         }
-        if (items.isEmpty()) {
-            val h = Regex("\\b(?:hsn|sac)(?:\\s*/\\s*sac)?(?:\\s*code)?\\s*[:\\-]?\\s*(\\d{4,8})\\b", IC).find(t)?.groupValues?.get(1) ?: ""
-            items += It("", h, 0.0, "NOS", tx ?: 0.0)
+        // bina rate wale item: ek hi rate ho to wahi, warna jis rate ka taxable item ki rakam se mile
+        for (item in items.filter { x -> x.rt == null }) {
+            item.rt = if (groups.size == 1) groups.keys.first()
+            else groups.entries.firstOrNull { (r, g) -> abs(g[0] - item.w) <= 1.0 && items.none { o -> o.rt == r } }?.key
         }
 
-        // taxable aur tax ko items me line amount ke anupaat me baantna
+        // har rate ka taxable/tax us rate ke items me line rakam ke anupaat me baantna
+        for ((r, g) in groups) {
+            var its = items.filter { it.rt == r }
+            if (its.isEmpty()) {
+                val h = if (groups.size == 1)
+                    Regex("\\b(?:hsn|sac)(?:\\s*/\\s*sac)?(?:\\s*code)?\\s*[:\\-]?\\s*(\\d{4,8})\\b", IC).find(t)?.groupValues?.get(1) ?: ""
+                else ""
+                its = listOf(It("", h, 0.0, "NOS", g[0], r))
+            }
+            val anyW = its.sumOf { it.w } > 0
+            val wSum = if (anyW) its.sumOf { it.w } else its.size.toDouble()
+            val acc = DoubleArray(5)
+            its.forEachIndexed { k, item ->
+                val f = (if (anyW) item.w else 1.0) / wSum
+                val last = k == its.size - 1
+                val v = DoubleArray(5) { q -> if (last) r2(g[q] - acc[q]) else r2(g[q] * f) }
+                for (q in 0 until 5) acc[q] = r2(acc[q] + v[q])
+                inv.lines += Line(item.hsn, item.name, item.uqc, item.qty, r, v[0], v[1], v[2], v[3], v[4])
+            }
+        }
         val txv = tx ?: 0.0
-        val wSum = items.sumOf { it.w }.takeIf { it > 0 } ?: items.size.toDouble()
-        val acc = DoubleArray(5)
-        val anyW = items.sumOf { x -> x.w } > 0
-        items.forEachIndexed { k, item ->
-            val f = (if (anyW) item.w else 1.0) / wSum
-            val last = k == items.size - 1
-            val tot5 = doubleArrayOf(txv, ig, cg, sg, cs)
-            val v = DoubleArray(5) { q -> if (last) r2(tot5[q] - acc[q]) else r2(tot5[q] * f) }
-            for (q in 0 until 5) acc[q] = r2(acc[q] + v[q])
-            inv.lines += Line(item.hsn, item.name, item.uqc, item.qty, rt, v[0], v[1], v[2], v[3], v[4])
+
+        // Credit / debit note, challan, quotation — ye sale invoice nahi
+        val head = lines.take(15).joinToString(" ")
+        inv.kind = when {
+            Regex("credit\\s*note", IC).containsMatchIn(head) -> "Credit note"
+            Regex("debit\\s*note", IC).containsMatchIn(head) -> "Debit note"
+            Regex("delivery\\s*challan|quotation|proforma|pro-forma|estimate\\b|purchase\\s*order", IC).containsMatchIn(head) -> "Challan / quotation"
+            else -> ""
+        }
+        inv.rcm = Regex("reverse\\s*charge\\s*(?:applicable)?\\s*[:\\-]?\\s*(y|yes)\\b", IC).containsMatchIn(t)
+
+        // Party ka naam: "Billed to / Bill to / Buyer" ke baad wali line
+        lines.indexOfFirst { Regex("^(billed\\s*to|bill\\s*to|buyer|sold\\s*to|party|customer)\\b", IC).containsMatchIn(it) }.takeIf { it >= 0 }?.let { i ->
+            val same = lines[i].substringAfter(":", "").replace(Regex("(shipped|ship)\\s*to.*", IC), "").trim()
+            val nm = if (same.length > 2) same else lines.getOrNull(i + 1) ?: ""
+            val half = nm.trim()
+            // Billed to / Shipped to dono ek line me ho to naam do baar aata hai
+            val dup = half.length > 6 && half.length % 2 == 1 && half.substring(0, half.length / 2).trim() == half.substring(half.length / 2 + 1).trim()
+            inv.party = (if (dup) half.substring(0, half.length / 2) else half).trim().take(40)
         }
 
         // Place of supply
@@ -366,6 +456,7 @@ object Gst {
         val p = mutableListOf<String>()
         if (v.inum.isBlank()) p += "Invoice no. khaali hai"
         if (v.inum.length > 16) p += "Invoice no. 16 akshar se lamba hai"
+        if (v.inum.isNotBlank() && !Regex("^[A-Za-z0-9/-]+$").matches(v.inum)) p += "Invoice no. me sirf A-Z, 0-9, / aur - chalte hain (space ya . nahi)"
         if (!dateOk(v.idt)) p += "Date dd-mm-yyyy me chahiye"
         if (!STATES.containsKey(v.pos)) p += "POS (state code) galat hai"
         if (v.buyer.isNotBlank() && !gstinOk(v.buyer)) p += "Party GSTIN galat hai (khaali chhodein to B2C maana jayega)"
@@ -556,15 +647,20 @@ object Gst {
         val root = obj("gstin" to own, "fp" to r.fp, "version" to "GST3.2.2", "hash" to "hash")
         val b2b = r.invs.filter { it.isB2B(own) }
         val b2c = r.invs.filter { !it.isB2B(own) }
+        // B2CL: bina GSTIN wale grahak ko doosre state me 1 lakh se upar ka bill
+        val b2cl = b2c.filter { isB2CL(it, own) }
+        val b2cs = b2c.filter { !isB2CL(it, own) }
+        val taxed = { ls: List<Line> -> ls.filter { it.rt > 0 } }
 
-        if (b2b.isNotEmpty()) {
-            root["b2b"] = b2b.groupBy { it.buyer.uppercase() }.toSortedMap().map { (ctin, invs) ->
+        val b2bInv = b2b.filter { taxed(it.lines).isNotEmpty() }
+        if (b2bInv.isNotEmpty()) {
+            root["b2b"] = b2bInv.groupBy { it.buyer.uppercase() }.toSortedMap().map { (ctin, invs) ->
                 obj("ctin" to ctin, "inv" to invs.sortedWith(compareBy({ dateKey(it.idt) }, { it.inum })).map { v ->
                     val intra = v.pos == st
                     obj(
                         "inum" to v.inum.trim(), "idt" to v.idt, "val" to r2(v.value), "pos" to v.pos,
-                        "rchrg" to "N", "inv_typ" to "R",
-                        "itms" to v.lines.groupBy { nearRate(it.rt) }.toSortedMap().map { (rt, ls) ->
+                        "rchrg" to (if (v.rcm) "Y" else "N"), "inv_typ" to "R",
+                        "itms" to taxed(v.lines).groupBy { nearRate(it.rt) }.toSortedMap().map { (rt, ls) ->
                             val s = sum(ls)
                             obj("num" to (Math.round(rt * 100) + 1).toInt(), "itm_det" to taxObj(s, intra).apply {
                                 put("rt", rt); put("txval", r2(s.txval))
@@ -574,10 +670,26 @@ object Gst {
             }
         }
 
-        if (b2c.isNotEmpty()) {
+        val b2clInv = b2cl.filter { taxed(it.lines).isNotEmpty() }
+        if (b2clInv.isNotEmpty()) {
+            root["b2cl"] = b2clInv.groupBy { it.pos }.toSortedMap().map { (pos, invs) ->
+                obj("pos" to pos, "inv" to invs.sortedWith(compareBy({ dateKey(it.idt) }, { it.inum })).map { v ->
+                    obj(
+                        "inum" to v.inum.trim(), "idt" to v.idt, "val" to r2(v.value),
+                        "itms" to taxed(v.lines).groupBy { nearRate(it.rt) }.toSortedMap().map { (rt, ls) ->
+                            val s = sum(ls)
+                            obj("num" to (Math.round(rt * 100) + 1).toInt(), "itm_det" to obj(
+                                "rt" to rt, "txval" to r2(s.txval), "iamt" to r2(s.iamt + s.camt + s.samt), "csamt" to r2(s.csamt)
+                            ))
+                        })
+                })
+            }
+        }
+
+        if (b2cs.isNotEmpty()) {
             val m = TreeMap<String, MutableList<Line>>()
-            b2c.forEach { v -> v.lines.forEach { l -> m.getOrPut(v.pos + "|" + String.format("%06.2f", nearRate(l.rt))) { mutableListOf() } += l } }
-            root["b2cs"] = m.map { (k, ls) ->
+            b2cs.forEach { v -> taxed(v.lines).forEach { l -> m.getOrPut(v.pos + "|" + String.format(java.util.Locale.US, "%06.2f", nearRate(l.rt))) { mutableListOf() } += l } }
+            if (m.isNotEmpty()) root["b2cs"] = m.map { (k, ls) ->
                 val pos = k.substringBefore('|')
                 val intra = pos == st
                 val s = sum(ls)
@@ -586,6 +698,21 @@ object Gst {
                     put("rt", nearRate(ls[0].rt)); put("txval", r2(s.txval))
                 }
             }
+        }
+
+        // 0% wali bikri: Table 8 (Nil rated)
+        val nil = TreeMap<String, Double>()
+        r.invs.forEach { v ->
+            val z = v.lines.filter { it.rt <= 0 }.sumOf { it.txval }
+            if (z > 0) {
+                val ty = (if (v.pos == st) "INTRA" else "INTR") + (if (v.isB2B(own)) "B2B" else "B2C")
+                nil[ty] = r2((nil[ty] ?: 0.0) + z)
+            }
+        }
+        if (nil.isNotEmpty()) {
+            root["nil"] = obj("inv" to nil.map { (ty, a) ->
+                obj("sply_ty" to ty, "nil_amt" to a, "expt_amt" to 0.0, "ngsup_amt" to 0.0)
+            })
         }
 
         val hb = hsnArr(b2b.flatMap { it.lines })
@@ -609,6 +736,12 @@ object Gst {
         }
         return write(root)
     }
+
+    fun isB2CL(v: Inv, own: String): Boolean =
+        !v.isB2B(own) && v.pos != own.take(2) && v.value > B2CL_LIMIT
+
+    /** B2CL ki seema (1 Aug 2024 se ₹1 lakh) */
+    const val B2CL_LIMIT = 100000.0
 
     /** Return banane se pehle rokne wali galtiyan */
     fun validate(r: R1): List<String> {

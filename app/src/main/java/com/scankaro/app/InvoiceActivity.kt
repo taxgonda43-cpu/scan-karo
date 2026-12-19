@@ -52,6 +52,7 @@ class InvoiceActivity : AppCompatActivity() {
     private var calcNote = ""
     private var otherLabel = ""
     private lateinit var otherEt: EditText
+    private lateinit var rcmCb: android.widget.CheckBox
     private lateinit var calcView: TextView
     private lateinit var seller: EditText
     private lateinit var buyer: EditText
@@ -109,6 +110,8 @@ class InvoiceActivity : AppCompatActivity() {
         posName = TextView(this).apply { setPadding(dp(4), 0, 0, dp(6)); textSize = 13f }
         form.addView(posName)
         value = field(form, "Bill ki kul rakam (tax mila ke)", fmt(inv.value), decimal = true)
+        rcmCb = android.widget.CheckBox(this).apply { text = "Reverse charge (RCM) lagta hai"; isChecked = inv.rcm }
+        form.addView(rcmCb)
         otherLabel = inv.otherLabel
         otherEt = field(
             form, "Freight / packing / round off — taxable ke bahar" +
@@ -266,6 +269,7 @@ class InvoiceActivity : AppCompatActivity() {
         pos = pos.text.toString().trim().padStart(2, '0'),
         value = d(value),
         other = d(otherEt),
+        rcm = rcmCb.isChecked,
         otherLabel = if (d(otherEt) != 0.0) otherLabel.ifBlank { "freight / extra" } else "",
         lines = lineViews.map { lv ->
             Gst.Line(

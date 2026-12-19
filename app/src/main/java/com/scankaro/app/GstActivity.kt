@@ -140,7 +140,9 @@ class GstActivity : AppCompatActivity() {
                 val v = r1.invs[p]
                 val warn = Gst.invProblems(v, r1.gstin).isNotEmpty()
                 val fix = if (v.calc.isNotBlank()) "🔧 " else ""
-                val who = if (v.isB2B(r1.gstin)) "🏢 B2B ${v.party.ifBlank { v.buyer }}" else "🧍 B2C ${v.party}"
+                val who = (if (v.isB2B(r1.gstin)) "🏢 B2B ${v.party.ifBlank { v.buyer }}"
+                    else if (Gst.isB2CL(v, r1.gstin)) "🧍 B2CL (doosra state, 1 lakh+) ${v.party}" else "🧍 B2C ${v.party}") +
+                    (if (v.rcm) "  • RCM" else "") + (if (v.lines.any { it.rt <= 0 }) "  • 0% (Nil)" else "")
                 tv.text = "$fix${if (warn) "⚠️ " else ""}${v.inum.ifBlank { "(bina number)" }}  •  ${v.idt}\n$who\n" +
                     "Taxable ${Gst.money(v.txval())}  •  Tax ${Gst.money(v.tax())}" +
                     (if (v.other != 0.0) "\n➕ ${v.otherLabel.ifBlank { "freight / extra" }} ${Gst.money(v.other)} (taxable ke bahar)" else "")
@@ -158,6 +160,7 @@ class GstActivity : AppCompatActivity() {
         root.addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bottom.addView(btn("👥 Client") { chooseClient() }, LinearLayout.LayoutParams(0, WRAP, 0.9f))
         bottom.addView(btn("🗑️ Naya mahina") { clearAll() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         bottom.addView(btn("🧾 R1 JSON banao") { makeJson() }, LinearLayout.LayoutParams(0, WRAP, 1.4f))
         root.addView(bottom)
@@ -213,6 +216,7 @@ class GstActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
+        title = "GST R1 • " + r1.gstin.ifBlank { "naya client" }
         showMonth()
         val other = r1.invs.filter { r1.fp.length == 6 && Gst.fpOf(it.idt).isNotEmpty() && Gst.fpOf(it.idt) != r1.fp }
         val b = r1.invs.count { it.isB2B(r1.gstin) }
@@ -313,6 +317,50 @@ class GstActivity : AppCompatActivity() {
     private fun queue(invs: List<Gst.Inv>) {
         if (invs.isEmpty()) { toast("Isme koi bill nahi mila"); return }
         r1 = Gst.load(this)
+        val own = r1.gstin.uppercase()
+        val skipped = mutableListOf<String>()
+        val mine = mutableListOf<Gst.Inv>()
+        val others = mutableListOf<Gst.Inv>()
+        for (v in invs) {
+            val name = v.inum.ifBlank { "(bina number)" }
+            when {
+                v.kind.isNotEmpty() ->
+                    skipped += "$name: ${v.kind} hai — sale invoice nahi, isliye nahi joda" +
+                        if (v.kind.contains("note")) " (credit/debit note portal pe CDNR me alag bhariye)" else ""
+                Gst.gstinOk(own) && v.buyer.equals(own, true) && !v.seller.equals(own, true) ->
+                    skipped += "$name: ye kharid (purchase) bill hai — aap kharidne wale ho, R1 me nahi jaata"
+                Gst.gstinOk(own) && Gst.gstinOk(v.seller) && !v.seller.equals(own, true) -> others += v
+                else -> mine += v
+            }
+        }
+        val otherSellers = others.map { it.seller.uppercase() }.distinct()
+        if (otherSellers.size == 1 && mine.isEmpty()) {
+            val g = otherSellers[0]
+            AlertDialog.Builder(this)
+                .setTitle("Ye doosre client ka bill hai")
+                .setMessage("Bill $g ka hai, lekin abhi $own ka return khula hai.\n\n$g ke return pe chalein? $own ka data sambhal ke rakha rahega.")
+                .setPositiveButton("Haan, $g pe chalo") { _, _ ->
+                    r1 = Gst.switchTo(this, r1, g)
+                    gstinEt.setText(r1.gstin)
+                    proceed(others, skipped)
+                }
+                .setNegativeButton("Nahi, chhodo") { _, _ -> proceed(emptyList(), skipped + "${others.size} bill $g ke the — chhod diye") }
+                .setCancelable(false)
+                .show()
+            return
+        }
+        others.groupBy { it.seller.uppercase() }.forEach { (g, l) ->
+            skipped += "${l.size} bill doosre client ($g) ke the — nahi jode. \"👥 Client\" se $g chun kar dobara daaliye"
+        }
+        proceed(mine, skipped)
+    }
+
+    /**
+     * Jo bill poora aur sahi padha gaya (GSTIN, number, date, HSN, tax sab mel khaate) wo seedha jud jaata hai.
+     * Sirf jisme kuch kami ho, uski check screen khulti hai.
+     */
+    private fun proceed(invs: List<Gst.Inv>, skipped: List<String>) {
+        r1 = Gst.load(this)
         var auto = 0
         var replaced = 0
         var fixed = 0
@@ -334,12 +382,16 @@ class GstActivity : AppCompatActivity() {
                 (if (needs.isNotEmpty()) "\n${needs.size} bill me kuch kami hai, check kar lijiye" else ""))
         }
         pending.addAll(needs)
-        if (fixed > 0) {
+        val msgs = mutableListOf<String>()
+        if (fixed > 0) msgs += "🔧 $fixed bill ki calculation galat thi (tax rate ke hisaab se nahi, ya taxable + tax bill ki kul rakam se mel nahi). " +
+            "Bill value ko sahi maan kar theek kiya hai. Freight / packing / round off wale bill isme nahi gine. Agle screen pe laal sandesh mein pehle aur baad ka hisaab hai."
+        if (skipped.isNotEmpty()) msgs += "⏭️ Ye nahi jode:\n" + skipped.take(15).joinToString("\n") { "• $it" } +
+            if (skipped.size > 15) "\n…aur ${skipped.size - 15}" else ""
+        if (msgs.isNotEmpty()) {
             AlertDialog.Builder(this)
-                .setTitle("🔧 $fixed bill ki calculation galat thi")
-                .setMessage("In billon mein tax rate ke hisaab se nahi laga tha, ya taxable + tax bill ki kul rakam se mel nahi kha rahe the. Freight / packing / round off wale bill isme nahi gine — unhe alag pehchaan liya hai. " +
-                    "Bill value ko sahi maan kar hisaab theek kar diya hai.\n\nAgle screen pe har bill mein laal sandesh mein likha hai ki pehle kya tha aur ab kya kiya. Ek baar dekh kar Save kijiye.")
-                .setPositiveButton("Dekhte hain") { _, _ -> next() }
+                .setTitle("Dhyan dein")
+                .setMessage(msgs.joinToString("\n\n"))
+                .setPositiveButton("OK") { _, _ -> next() }
                 .setCancelable(false)
                 .show()
         } else next()
@@ -438,6 +490,20 @@ class GstActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this).setTitle("JSON").setView(ScrollView(this).apply { addView(tv) })
             .setPositiveButton("Band karo", null).show()
+    }
+
+    private fun chooseClient() {
+        Gst.save(this, r1)
+        val list = Gst.clients(this)
+        val labels = list.map { (g, n, fp) -> (if (g == r1.gstin) "✅ " else "") + "$g\n     $n bill" + if (fp.isNotEmpty()) " • ${Gst.fpName(fp)}" else "" } +
+            "➕ Naya client (khaali return)"
+        AlertDialog.Builder(this).setTitle("Kis client ka return?")
+            .setItems(labels.toTypedArray()) { _, w ->
+                r1 = Gst.switchTo(this, r1, if (w < list.size) list[w].first else "")
+                gstinEt.setText(r1.gstin)
+                refresh()
+                toast(if (r1.gstin.isBlank()) "Naya client — bill daaliye, GSTIN bill se aa jayega" else "Ab ${r1.gstin} ka return khula hai")
+            }.show()
     }
 
     private fun clearAll() {
