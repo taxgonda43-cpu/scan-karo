@@ -142,7 +142,8 @@ class GstActivity : AppCompatActivity() {
                 val fix = if (v.calc.isNotBlank()) "🔧 " else ""
                 val who = if (v.isB2B(r1.gstin)) "🏢 B2B ${v.party.ifBlank { v.buyer }}" else "🧍 B2C ${v.party}"
                 tv.text = "$fix${if (warn) "⚠️ " else ""}${v.inum.ifBlank { "(bina number)" }}  •  ${v.idt}\n$who\n" +
-                    "Taxable ${Gst.money(v.txval())}  •  Tax ${Gst.money(v.tax())}"
+                    "Taxable ${Gst.money(v.txval())}  •  Tax ${Gst.money(v.tax())}" +
+                    (if (v.other != 0.0) "\n➕ ${v.otherLabel.ifBlank { "freight / extra" }} ${Gst.money(v.other)} (taxable ke bahar)" else "")
                 return tv
             }
         }
@@ -336,7 +337,7 @@ class GstActivity : AppCompatActivity() {
         if (fixed > 0) {
             AlertDialog.Builder(this)
                 .setTitle("🔧 $fixed bill ki calculation galat thi")
-                .setMessage("In billon mein taxable / CGST / SGST / IGST bill ki kul rakam (invoice value) se mel nahi kha rahe the. " +
+                .setMessage("In billon mein tax rate ke hisaab se nahi laga tha, ya taxable + tax bill ki kul rakam se mel nahi kha rahe the. Freight / packing / round off wale bill isme nahi gine — unhe alag pehchaan liya hai. " +
                     "Bill value ko sahi maan kar hisaab theek kar diya hai.\n\nAgle screen pe har bill mein laal sandesh mein likha hai ki pehle kya tha aur ab kya kiya. Ek baar dekh kar Save kijiye.")
                 .setPositiveButton("Dekhte hain") { _, _ -> next() }
                 .setCancelable(false)

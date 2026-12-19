@@ -50,6 +50,8 @@ class InvoiceActivity : AppCompatActivity() {
     private var index = -1
     private var own = ""
     private var calcNote = ""
+    private var otherLabel = ""
+    private lateinit var otherEt: EditText
     private lateinit var calcView: TextView
     private lateinit var seller: EditText
     private lateinit var buyer: EditText
@@ -107,6 +109,12 @@ class InvoiceActivity : AppCompatActivity() {
         posName = TextView(this).apply { setPadding(dp(4), 0, 0, dp(6)); textSize = 13f }
         form.addView(posName)
         value = field(form, "Bill ki kul rakam (tax mila ke)", fmt(inv.value), decimal = true)
+        otherLabel = inv.otherLabel
+        otherEt = field(
+            form, "Freight / packing / round off — taxable ke bahar" +
+                (if (inv.otherLabel.isNotBlank()) " (${inv.otherLabel})" else "") + " · discount ho to minus me", fmt(inv.other), decimal = true
+        )
+        otherEt.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
 
         buyer.doAfterTextChanged { refreshKind() }
         pos.doAfterTextChanged { refreshKind() }
@@ -154,9 +162,15 @@ class InvoiceActivity : AppCompatActivity() {
             AlertDialog.Builder(this).setMessage("Pehle \"Bill ki kul rakam\" bhariye.").setPositiveButton("OK", null).show()
             return
         }
+        val before = v.other
         val note = Gst.fixCalc(v, own)
         if (note == null) {
-            AlertDialog.Builder(this).setMessage("✅ Hisaab sahi hai — taxable, tax aur bill value mel kha rahe hain.").setPositiveButton("OK", null).show()
+            val msg = if (v.other != before) {
+                otherEt.setText(fmt(v.other))
+                otherLabel = v.otherLabel
+                "✅ Taxable aur tax aapas me sahi hain.\n\nBill value me ${Gst.money(v.other - before)} ka farq hai — ise freight / extra charge (taxable ke bahar) maan liya. Discount ho to minus me likhiye."
+            } else "✅ Hisaab sahi hai — taxable, tax aur bill value mel kha rahe hain."
+            AlertDialog.Builder(this).setMessage(msg).setPositiveButton("OK", null).show()
             return
         }
         linesBox.removeAllViews()
@@ -251,6 +265,8 @@ class InvoiceActivity : AppCompatActivity() {
         idt = Gst.normDate(idt.text.toString()),
         pos = pos.text.toString().trim().padStart(2, '0'),
         value = d(value),
+        other = d(otherEt),
+        otherLabel = if (d(otherEt) != 0.0) otherLabel.ifBlank { "freight / extra" } else "",
         lines = lineViews.map { lv ->
             Gst.Line(
                 hsn = lv.hsn.text.toString().replace(Regex("\\D"), ""),

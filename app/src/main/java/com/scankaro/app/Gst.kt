@@ -102,14 +102,17 @@ object Gst {
         var idt: String = "", var pos: String = "", var value: Double = 0.0,
         val lines: MutableList<Line> = mutableListOf(), var notes: String = "",
         /** galat calculation sahi ki gayi ho to uska sandesh */
-        var calc: String = ""
+        var calc: String = "",
+        /** taxable ke bahar jo rakam bill value me judi: freight, packing, round off (+), discount (-) */
+        var other: Double = 0.0,
+        var otherLabel: String = ""
     ) {
         fun isB2B(own: String) = gstinOk(buyer) && !buyer.equals(own, true)
         fun txval() = lines.sumOf { it.txval }
         fun tax() = lines.sumOf { it.tax() }
 
         fun toJson(): JSONObject = JSONObject().put("seller", seller).put("buyer", buyer).put("party", party)
-            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes).put("calc", calc)
+            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes).put("calc", calc).put("other", other).put("otherLabel", otherLabel)
             .put("lines", JSONArray().apply { lines.forEach { put(it.toJson()) } })
 
         companion object {
@@ -118,7 +121,8 @@ object Gst {
                 return Inv(
                     o.optString("seller"), o.optString("buyer"), o.optString("party"), o.optString("inum"),
                     o.optString("idt"), o.optString("pos"), o.optDouble("value", 0.0),
-                    MutableList(arr.length()) { Line.from(arr.getJSONObject(it)) }, o.optString("notes"), o.optString("calc")
+                    MutableList(arr.length()) { Line.from(arr.getJSONObject(it)) }, o.optString("notes"), o.optString("calc"),
+                    o.optDouble("other", 0.0), o.optString("otherLabel")
                 )
             }
         }
@@ -246,10 +250,41 @@ object Gst {
         val sg = amtOn(Regex("\\b(?:sgst|utgst)\\b(?!.*\\bcgst\\b)", IC)) ?: 0.0
         val ig = amtOn(Regex("\\bigst\\b", IC)) ?: 0.0
         val cs = amtOn(Regex("\\bcess\\b", IC)) ?: 0.0
-        var tot = amtOn(Regex("(?:grand|invoice|net|bill)\\s*total|total\\s*(?:invoice\\s*)?(?:amount|value)|amount\\s*payable|total\\s*amt|^total\\b", IC))
+        val totRx = Regex("(?:grand|invoice|net|bill)\\s*total|total\\s*(?:invoice\\s*)?(?:amount|value)|amount\\s*payable|total\\s*amt|^total\\b", IC)
+        var tot = amtOn(totRx)
         val tax = cg + sg + ig + cs
-        if (tx == null && tot != null) tx = r2(tot - tax)
-        if (tot == null && tx != null) tot = r2(tx + tax)
+
+        // Tax ke baad aur Grand Total se pehle: freight, packing, round off, discount jaisi rakam
+        var adj = 0.0
+        val adjNames = LinkedHashSet<String>()
+        val lastTax = lines.indexOfLast {
+            Regex("\\b(cgst|sgst|utgst|igst|cess)\\b", IC).containsMatchIn(it) && MONEY.containsMatchIn(it)
+        }
+        if (lastTax >= 0) for (k in lastTax + 1 until lines.size) {
+            val l = lines[k]
+            if (totRx.containsMatchIn(l)) break
+            val ms = MONEY.findAll(l).toList()
+            if (ms.isEmpty()) continue
+            val a = num(ms.last().value)
+            when {
+                Regex("round", IC).containsMatchIn(l) -> {
+                    adj += if (Regex("less|\\(-\\)|-\\s*[\\d.]", IC).containsMatchIn(l)) -a else a
+                    adjNames += "round off"
+                }
+                Regex("^\\s*less\\b|discount|\\bdisc\\b|\\(-\\)|^\\s*-", IC).containsMatchIn(l) -> {
+                    adj -= a; adjNames += "discount"
+                }
+                Regex("freight|cartage|carriage|transport|bhada|packing|forwarding|loading|unloading|labour|hammali|insurance|courier|delivery|tcs|charge|^\\s*add\\b|\\(\\+\\)", IC).containsMatchIn(l) -> {
+                    adj += a
+                    adjNames += Regex("freight|cartage|carriage|transport|bhada|packing|forwarding|loading|unloading|labour|hammali|insurance|courier|delivery|tcs", IC)
+                        .find(l)?.value?.lowercase() ?: "extra charge"
+                }
+            }
+        }
+        inv.other = r2(adj)
+        inv.otherLabel = adjNames.joinToString(", ")
+        if (tx == null && tot != null) tx = r2(tot - tax - adj)
+        if (tot == null && tx != null) tot = r2(tx + tax + adj)
 
         val pct = { rx: Regex -> rx.find(t)?.groupValues?.get(1)?.toDoubleOrNull() }
         var rt = if (ig > 0) pct(Regex("\\bigst\\b[^%\\n]{0,12}?(\\d+(?:\\.\\d+)?)\\s*%", IC)) ?: 0.0
@@ -349,9 +384,10 @@ object Gst {
             val want = l.txval * l.rt / 100
             if (abs(want - (l.iamt + l.camt + l.samt)) > max(1.5, l.txval * 0.002)) p += "$n: tax rate se mel nahi khata"
         }
-        val tot = v.txval() + v.tax()
+        val tot = v.txval() + v.tax() + v.other
         if (v.value > 0 && v.lines.isNotEmpty() && abs(tot - v.value) > 1.0)
-            p += "Taxable + tax (${money(tot)}) bill value (${money(v.value)}) se mel nahi khata"
+            p += "Taxable + tax" + (if (v.other != 0.0) " + freight/extra" else "") +
+                " (${money(tot)}) bill value (${money(v.value)}) se mel nahi khata"
         return p
     }
 
@@ -372,14 +408,26 @@ object Gst {
         val tol = max(1.0, t * 0.001)
 
         val typeWrong = v.lines.any { it.rt > 0 && (if (intra) it.iamt > 0 else it.camt > 0 || it.samt > 0) }
-        val taxWrong = abs(gst - want) > tol
-        val totalWrong = v.value > 0 && abs(t + gst + cess - v.value) > 1.0
-        if (!typeWrong && !taxWrong && !totalWrong) return null
+        val taxWrong = t > 0 && abs(gst - want) > tol
+        val gap = r2(v.value - (t + gst + cess + v.other))
+
+        // Taxable aur tax aapas me sahi hain, sirf bill value me farq hai:
+        // ye freight / packing / round off / discount jaisi rakam hai, galti nahi.
+        if (t > 0 && !taxWrong && !typeWrong) {
+            if (v.value > 0 && abs(gap) > 1.0) {
+                v.other = r2(v.other + gap)
+                v.otherLabel = if (v.otherLabel.isBlank())
+                    (if (gap > 0) "freight / extra charge" else "discount / kam rakam") + " (bill value se nikala)"
+                else v.otherLabel + " + baaki farq"
+            }
+            return null
+        }
+        val totalWrong = v.value > 0 && abs(gap) > 1.0
 
         val why = mutableListOf<String>()
         if (t <= 0) why += "taxable khaali tha"
         else {
-            if (totalWrong) why += "taxable + tax (${money(t + gst + cess)}) bill value (${money(v.value)}) se mel nahi kha raha tha"
+            if (totalWrong) why += "taxable + tax (${money(t + gst + cess + v.other)}) bill value (${money(v.value)}) se mel nahi kha raha tha"
             if (taxWrong) why += "tax ${money(gst)} tha, rate ke hisaab se ${money(want)} banta hai"
         }
         if (typeWrong) why += if (intra) "apne state ki sale par IGST laga tha, CGST + SGST hona chahiye"
@@ -391,7 +439,7 @@ object Gst {
             val n = v.lines.size
             val w = v.lines.map { if (t > 0) it.txval / t else 1.0 / n }
             val denom = v.lines.indices.sumOf { w[it] * (1 + v.lines[it].rt / 100) }
-            val base = v.value - cess
+            val base = v.value - cess - v.other
             v.lines.forEachIndexed { i, l ->
                 l.txval = if (i < n - 1) r2(base / denom * w[i]) else {
                     // aakhri item me bacha hua, taaki kul bill value theek baithe
@@ -408,10 +456,11 @@ object Gst {
                 l.iamt = r2(l.txval * l.rt / 100); l.camt = 0.0; l.samt = 0.0
             }
         }
-        if (v.value <= 0) v.value = r2(v.txval() + v.tax())
+        if (v.value <= 0) v.value = r2(v.txval() + v.tax() + v.other)
         val after = "Taxable ${money(v.txval())}, tax ${money(v.lines.sumOf { it.iamt + it.camt + it.samt })}"
         return "Is bill ki calculation galat thi: " + why.joinToString("; ") +
-            ".\nSahi kiya: $before → $after" + if (v.value > 0) " (bill value ${money(v.value)} ke hisaab se)" else ""
+            ".\nSahi kiya: $before → $after" + if (v.value > 0) " (bill value ${money(v.value)} ke hisaab se" +
+            (if (v.other != 0.0) ", ${v.otherLabel.ifBlank { "freight/extra" }} ${money(v.other)} alag rakh kar)" else ")") else ""
     }
 
     // ---------------- JSON ----------------
