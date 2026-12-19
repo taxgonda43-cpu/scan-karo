@@ -308,7 +308,7 @@ class MainActivity : AppCompatActivity() {
             Store.exportsDir(this).deleteRecursively()
             toast("Saaf ho gaya")
         })
-        col.addView(card("ℹ️  Scan Karo", "Version 3.4"))
+        col.addView(card("ℹ️  Scan Karo", "Version 3.5"))
         return ScrollView(this).apply { addView(col) }
     }
 

@@ -139,8 +139,9 @@ class GstActivity : AppCompatActivity() {
                 val tv = (cv as? TextView) ?: TextView(this@GstActivity).apply { setPadding(dp(4), dp(10), dp(4), dp(10)); textSize = 15f }
                 val v = r1.invs[p]
                 val warn = Gst.invProblems(v, r1.gstin).isNotEmpty()
+                val fix = if (v.calc.isNotBlank()) "🔧 " else ""
                 val who = if (v.isB2B(r1.gstin)) "🏢 B2B ${v.party.ifBlank { v.buyer }}" else "🧍 B2C ${v.party}"
-                tv.text = "${if (warn) "⚠️ " else ""}${v.inum.ifBlank { "(bina number)" }}  •  ${v.idt}\n$who\n" +
+                tv.text = "$fix${if (warn) "⚠️ " else ""}${v.inum.ifBlank { "(bina number)" }}  •  ${v.idt}\n$who\n" +
                     "Taxable ${Gst.money(v.txval())}  •  Tax ${Gst.money(v.tax())}"
                 return tv
             }
@@ -313,10 +314,13 @@ class GstActivity : AppCompatActivity() {
         r1 = Gst.load(this)
         var auto = 0
         var replaced = 0
+        var fixed = 0
         val needs = mutableListOf<Gst.Inv>()
         for (v in invs) {
             val own = r1.gstin.ifEmpty { v.seller }
-            if (v.notes.isBlank() && Gst.invProblems(v, own).isEmpty()) {
+            // hisaab galat ho to bill value ke hisaab se sahi karo, aur bill check ke liye dikhao
+            Gst.fixCalc(v, own)?.let { v.calc = it; fixed++ }
+            if (v.calc.isBlank() && v.notes.isBlank() && Gst.invProblems(v, own).isEmpty()) {
                 if (addInv(v)) replaced++
                 r1.autoGstin()
                 auto++
@@ -329,7 +333,15 @@ class GstActivity : AppCompatActivity() {
                 (if (needs.isNotEmpty()) "\n${needs.size} bill me kuch kami hai, check kar lijiye" else ""))
         }
         pending.addAll(needs)
-        next()
+        if (fixed > 0) {
+            AlertDialog.Builder(this)
+                .setTitle("🔧 $fixed bill ki calculation galat thi")
+                .setMessage("In billon mein taxable / CGST / SGST / IGST bill ki kul rakam (invoice value) se mel nahi kha rahe the. " +
+                    "Bill value ko sahi maan kar hisaab theek kar diya hai.\n\nAgle screen pe har bill mein laal sandesh mein likha hai ki pehle kya tha aur ab kya kiya. Ek baar dekh kar Save kijiye.")
+                .setPositiveButton("Dekhte hain") { _, _ -> next() }
+                .setCancelable(false)
+                .show()
+        } else next()
     }
 
     /** true = is number ka bill pehle se tha aur badla gaya */

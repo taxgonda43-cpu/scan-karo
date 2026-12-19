@@ -49,6 +49,8 @@ class InvoiceActivity : AppCompatActivity() {
 
     private var index = -1
     private var own = ""
+    private var calcNote = ""
+    private lateinit var calcView: TextView
     private lateinit var seller: EditText
     private lateinit var buyer: EditText
     private lateinit var party: EditText
@@ -73,6 +75,14 @@ class InvoiceActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(14), dp(10), dp(14), dp(20))
         }
+        calcNote = inv.calc
+        calcView = TextView(this).apply {
+            setTextColor(Color.parseColor("#FF6B5E"))
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, dp(8))
+        }
+        form.addView(calcView)
+        showCalc()
         if (inv.notes.isNotBlank()) {
             form.addView(TextView(this).apply {
                 text = "⚠️ " + inv.notes + "\nNeeche bhar dijiye."
@@ -115,6 +125,7 @@ class InvoiceActivity : AppCompatActivity() {
         row.addView(button("+ Item jodo") { addLine(Gst.Line(rt = selectedRate(lineViews.lastOrNull()))) }, LinearLayout.LayoutParams(0, WRAP, 1f))
         row.addView(button("Tax rate se bharo") { autoTax() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         form.addView(row)
+        form.addView(button("🔧 Bill value se hisaab sahi karo") { fixFromValue() })
 
         val scroll = ScrollView(this).apply { addView(form) }
         val bottom = LinearLayout(this).apply {
@@ -129,6 +140,31 @@ class InvoiceActivity : AppCompatActivity() {
         root.addView(bottom)
         setContentView(root)
         refreshKind()
+    }
+
+    private fun showCalc() {
+        calcView.visibility = if (calcNote.isBlank()) View.GONE else View.VISIBLE
+        calcView.text = "⚠️ This bill has wrong calculation\n$calcNote"
+    }
+
+    /** Bill ki kul rakam ko sahi maan kar taxable aur tax dobara nikalna */
+    private fun fixFromValue() {
+        val v = collect()
+        if (d(value) <= 0) {
+            AlertDialog.Builder(this).setMessage("Pehle \"Bill ki kul rakam\" bhariye.").setPositiveButton("OK", null).show()
+            return
+        }
+        val note = Gst.fixCalc(v, own)
+        if (note == null) {
+            AlertDialog.Builder(this).setMessage("✅ Hisaab sahi hai — taxable, tax aur bill value mel kha rahe hain.").setPositiveButton("OK", null).show()
+            return
+        }
+        linesBox.removeAllViews()
+        lineViews.clear()
+        v.lines.forEach(::addLine)
+        value.setText(fmt(v.value))
+        calcNote = note
+        showCalc()
     }
 
     private fun refreshKind() {
@@ -244,6 +280,7 @@ class InvoiceActivity : AppCompatActivity() {
 
     private fun finishWith(v: Gst.Inv) {
         v.notes = ""
+        v.calc = calcNote
         setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_INV, v.toJson().toString()).putExtra(EXTRA_INDEX, index))
         finish()
     }

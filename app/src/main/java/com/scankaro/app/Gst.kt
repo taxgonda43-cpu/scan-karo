@@ -100,14 +100,16 @@ object Gst {
     class Inv(
         var seller: String = "", var buyer: String = "", var party: String = "", var inum: String = "",
         var idt: String = "", var pos: String = "", var value: Double = 0.0,
-        val lines: MutableList<Line> = mutableListOf(), var notes: String = ""
+        val lines: MutableList<Line> = mutableListOf(), var notes: String = "",
+        /** galat calculation sahi ki gayi ho to uska sandesh */
+        var calc: String = ""
     ) {
         fun isB2B(own: String) = gstinOk(buyer) && !buyer.equals(own, true)
         fun txval() = lines.sumOf { it.txval }
         fun tax() = lines.sumOf { it.tax() }
 
         fun toJson(): JSONObject = JSONObject().put("seller", seller).put("buyer", buyer).put("party", party)
-            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes)
+            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes).put("calc", calc)
             .put("lines", JSONArray().apply { lines.forEach { put(it.toJson()) } })
 
         companion object {
@@ -116,7 +118,7 @@ object Gst {
                 return Inv(
                     o.optString("seller"), o.optString("buyer"), o.optString("party"), o.optString("inum"),
                     o.optString("idt"), o.optString("pos"), o.optDouble("value", 0.0),
-                    MutableList(arr.length()) { Line.from(arr.getJSONObject(it)) }, o.optString("notes")
+                    MutableList(arr.length()) { Line.from(arr.getJSONObject(it)) }, o.optString("notes"), o.optString("calc")
                 )
             }
         }
@@ -347,7 +349,69 @@ object Gst {
             val want = l.txval * l.rt / 100
             if (abs(want - (l.iamt + l.camt + l.samt)) > max(1.5, l.txval * 0.002)) p += "$n: tax rate se mel nahi khata"
         }
+        val tot = v.txval() + v.tax()
+        if (v.value > 0 && v.lines.isNotEmpty() && abs(tot - v.value) > 1.0)
+            p += "Taxable + tax (${money(tot)}) bill value (${money(v.value)}) se mel nahi khata"
         return p
+    }
+
+    /**
+     * Bill ka hisaab jaanchta hai. Galat ho to bill value (invoice value) ko sahi maan kar
+     * taxable aur CGST/SGST/IGST dobara nikalta hai, aur kya badla uska sandesh deta hai.
+     * Sab sahi ho to null.
+     */
+    fun fixCalc(v: Inv, own: String): String? {
+        if (v.lines.isEmpty()) return null
+        val home = own.ifEmpty { v.seller }.take(2)
+        val intra = if (STATES.containsKey(home) && STATES.containsKey(v.pos)) v.pos == home
+        else v.lines.any { it.camt > 0 || it.samt > 0 }
+        val t = v.txval()
+        val gst = v.lines.sumOf { it.iamt + it.camt + it.samt }
+        val cess = v.lines.sumOf { it.csamt }
+        val want = v.lines.sumOf { it.txval * it.rt / 100 }
+        val tol = max(1.0, t * 0.001)
+
+        val typeWrong = v.lines.any { it.rt > 0 && (if (intra) it.iamt > 0 else it.camt > 0 || it.samt > 0) }
+        val taxWrong = abs(gst - want) > tol
+        val totalWrong = v.value > 0 && abs(t + gst + cess - v.value) > 1.0
+        if (!typeWrong && !taxWrong && !totalWrong) return null
+
+        val why = mutableListOf<String>()
+        if (t <= 0) why += "taxable khaali tha"
+        else {
+            if (totalWrong) why += "taxable + tax (${money(t + gst + cess)}) bill value (${money(v.value)}) se mel nahi kha raha tha"
+            if (taxWrong) why += "tax ${money(gst)} tha, rate ke hisaab se ${money(want)} banta hai"
+        }
+        if (typeWrong) why += if (intra) "apne state ki sale par IGST laga tha, CGST + SGST hona chahiye"
+        else "doosre state ki sale par CGST + SGST laga tha, IGST hona chahiye"
+        val before = "Taxable ${money(t)}, tax ${money(gst)}"
+
+        // Bill value pakki maan kar taxable dobara nikalna (kai item ho to unke hisse ke anupaat me)
+        if (v.value > 0 && (totalWrong || taxWrong || t <= 0)) {
+            val n = v.lines.size
+            val w = v.lines.map { if (t > 0) it.txval / t else 1.0 / n }
+            val denom = v.lines.indices.sumOf { w[it] * (1 + v.lines[it].rt / 100) }
+            val base = v.value - cess
+            v.lines.forEachIndexed { i, l ->
+                l.txval = if (i < n - 1) r2(base / denom * w[i]) else {
+                    // aakhri item me bacha hua, taaki kul bill value theek baithe
+                    val rest = base - v.lines.take(n - 1).sumOf { x -> x.txval * (1 + x.rt / 100) }
+                    r2(rest / (1 + l.rt / 100))
+                }
+            }
+        }
+        for (l in v.lines) {
+            if (intra) {
+                val h = r2(l.txval * l.rt / 200)
+                l.camt = h; l.samt = h; l.iamt = 0.0
+            } else {
+                l.iamt = r2(l.txval * l.rt / 100); l.camt = 0.0; l.samt = 0.0
+            }
+        }
+        if (v.value <= 0) v.value = r2(v.txval() + v.tax())
+        val after = "Taxable ${money(v.txval())}, tax ${money(v.lines.sumOf { it.iamt + it.camt + it.samt })}"
+        return "Is bill ki calculation galat thi: " + why.joinToString("; ") +
+            ".\nSahi kiya: $before → $after" + if (v.value > 0) " (bill value ${money(v.value)} ke hisaab se)" else ""
     }
 
     // ---------------- JSON ----------------
