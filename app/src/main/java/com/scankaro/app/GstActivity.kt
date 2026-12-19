@@ -38,6 +38,7 @@ class GstActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_PDF = "pdf"
+        const val EXTRA_FILES = "files"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
@@ -161,7 +162,18 @@ class GstActivity : AppCompatActivity() {
         setContentView(root)
         refresh()
 
-        if (savedInstanceState == null) intent.getStringExtra(EXTRA_PDF)?.let { readPdf(File(it)) }
+        if (savedInstanceState == null) {
+            intent.getStringExtra(EXTRA_PDF)?.let { readPdf(File(it)) }
+            intent.getStringArrayListExtra(EXTRA_FILES)?.let { readFiles(it.map(::File)) }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // doosri screen ne data badla ho to taaza padho
+        r1 = Gst.load(this)
+        if (gstinEt.text.toString().trim().uppercase() != r1.gstin) gstinEt.setText(r1.gstin)
+        refresh()
     }
 
     private fun showMonth() {
@@ -235,48 +247,60 @@ class GstActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun imageText(u: Uri): String {
+        val bmp = Store.loadBitmap(this, u, 2500) ?: return ""
+        val t = Ocr.rows(Ocr.recognize(bmp)).joinToString("\n")
+        bmp.recycle()
+        return t
+    }
+
+    /** Saaf (digital) PDF ka text seedha, scan wali PDF ko photo ki tarah padhta hai */
+    private fun pdfTexts(f: File, p: (String) -> Unit): List<String> {
+        val digital = try {
+            PDDocument.load(f).use { d ->
+                (1..d.numberOfPages).map { n ->
+                    val s = PDFTextStripper()
+                    s.setSortByPosition(true)
+                    s.setStartPage(n)
+                    s.setEndPage(n)
+                    s.getText(d)
+                }
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
+        if (digital.isNotEmpty() && digital.sumOf { it.count { c -> !c.isWhitespace() } } > 80 * digital.size) return digital
+        return Store.open(f) { r ->
+            (0 until minOf(r.pageCount, 50)).map { i ->
+                p("Page ${i + 1} / ${r.pageCount} padh raha hoon…")
+                val bmp = Store.renderPage(r, i, 2000)
+                val t = Ocr.rows(Ocr.recognize(bmp)).joinToString("\n")
+                bmp.recycle()
+                t
+            }
+        }
+    }
+
     private fun readImages(uris: List<Uri>) {
         work("Bill padh raha hoon…", { p ->
             val texts = uris.mapIndexed { i, u ->
                 p("Page ${i + 1} / ${uris.size} padh raha hoon…")
-                val bmp = Store.loadBitmap(this, u, 2500) ?: return@mapIndexed ""
-                val t = Ocr.rows(Ocr.recognize(bmp)).joinToString("\n")
-                bmp.recycle()
-                t
+                imageText(u)
             }
             Gst.parsePages(texts, r1.gstin)
         }) { queue(it) }
     }
 
-    private fun readPdf(f: File) {
-        work("PDF padh raha hoon…", { p ->
-            val digital = try {
-                PDDocument.load(f).use { d ->
-                    (1..d.numberOfPages).map { n ->
-                        val s = PDFTextStripper()
-                        s.setSortByPosition(true)
-                        s.setStartPage(n)
-                        s.setEndPage(n)
-                        s.getText(d)
-                    }
-                }
-            } catch (e: Exception) {
-                emptyList()
+    private fun readPdf(f: File) = readFiles(listOf(f))
+
+    /** WhatsApp/share se aayi files: har file alag bill (ya PDF me kai bill) */
+    private fun readFiles(files: List<File>) {
+        work("Bill padh raha hoon…", { p ->
+            files.flatMapIndexed { i, f ->
+                p("File ${i + 1} / ${files.size} padh raha hoon…")
+                val texts = if (f.extension.equals("pdf", true)) pdfTexts(f, p) else listOf(imageText(Uri.fromFile(f)))
+                Gst.parsePages(texts, r1.gstin)
             }
-            val texts = if (digital.isNotEmpty() && digital.sumOf { it.count { c -> !c.isWhitespace() } } > 80 * digital.size) {
-                digital
-            } else {
-                Store.open(f) { r ->
-                    (0 until minOf(r.pageCount, 50)).map { i ->
-                        p("Page ${i + 1} / ${r.pageCount} padh raha hoon…")
-                        val bmp = Store.renderPage(r, i, 2000)
-                        val t = Ocr.rows(Ocr.recognize(bmp)).joinToString("\n")
-                        bmp.recycle()
-                        t
-                    }
-                }
-            }
-            Gst.parsePages(texts, r1.gstin)
         }) { queue(it) }
     }
 
@@ -303,6 +327,7 @@ class GstActivity : AppCompatActivity() {
     }
 
     private fun onEdited(code: Int, data: Intent?) {
+        r1 = Gst.load(this)
         val index = data?.getIntExtra(InvoiceActivity.EXTRA_INDEX, -1) ?: -1
         if (code == Activity.RESULT_OK && data != null) {
             val v = Gst.Inv.from(JSONObject(data.getStringExtra(InvoiceActivity.EXTRA_INV) ?: "{}"))
