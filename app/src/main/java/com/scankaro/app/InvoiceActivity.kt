@@ -1,0 +1,302 @@
+package com.scankaro.app
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
+import org.json.JSONObject
+
+/** Ek bill ko check karke theek karne ki screen */
+class InvoiceActivity : AppCompatActivity() {
+
+    companion object {
+        const val EXTRA_INV = "inv"
+        const val EXTRA_INDEX = "index"
+        const val EXTRA_OWN = "own"
+        const val EXTRA_LEFT = "left"
+        private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+    }
+
+    private inner class LineViews(val root: View) {
+        lateinit var hsn: EditText
+        lateinit var desc: EditText
+        lateinit var qty: EditText
+        lateinit var uqc: Spinner
+        lateinit var rt: Spinner
+        lateinit var tx: EditText
+        lateinit var ig: EditText
+        lateinit var cg: EditText
+        lateinit var sg: EditText
+        lateinit var cs: EditText
+    }
+
+    private var index = -1
+    private var own = ""
+    private lateinit var seller: EditText
+    private lateinit var buyer: EditText
+    private lateinit var party: EditText
+    private lateinit var inum: EditText
+    private lateinit var idt: EditText
+    private lateinit var pos: EditText
+    private lateinit var posName: TextView
+    private lateinit var value: EditText
+    private lateinit var kind: TextView
+    private lateinit var linesBox: LinearLayout
+    private val lineViews = mutableListOf<LineViews>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val inv = Gst.Inv.from(JSONObject(intent.getStringExtra(EXTRA_INV) ?: "{}"))
+        index = intent.getIntExtra(EXTRA_INDEX, -1)
+        own = intent.getStringExtra(EXTRA_OWN) ?: ""
+        val left = intent.getIntExtra(EXTRA_LEFT, 0)
+        title = if (index >= 0) "Bill badlo" else "Bill check karo" + if (left > 0) " (aur $left baaki)" else ""
+
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(20))
+        }
+        if (inv.notes.isNotBlank()) {
+            form.addView(TextView(this).apply {
+                text = "⚠️ " + inv.notes + "\nNeeche bhar dijiye."
+                setTextColor(Color.parseColor("#F0C050"))
+                setPadding(0, 0, 0, dp(8))
+            })
+        } else if (index < 0) {
+            form.addView(TextView(this).apply {
+                text = "Ye sab bill se padha hai. Ek baar milaa lijiye."
+                setPadding(0, 0, 0, dp(8))
+            })
+        }
+
+        kind = TextView(this).apply { setTypeface(null, Typeface.BOLD); setPadding(0, dp(4), 0, dp(4)) }
+        form.addView(kind)
+        seller = field(form, "Bechne wale ka GSTIN (aapka)", inv.seller, caps = true)
+        buyer = field(form, "Party ka GSTIN (khaali = B2C, bina GST wala grahak)", inv.buyer, caps = true)
+        party = field(form, "Party ka naam (sirf aapke liye, JSON me nahi jata)", inv.party)
+        inum = field(form, "Invoice no.", inv.inum)
+        idt = field(form, "Date (dd-mm-yyyy)", inv.idt)
+        pos = field(form, "Place of supply — state code (UP = 09)", inv.pos, number = true)
+        posName = TextView(this).apply { setPadding(dp(4), 0, 0, dp(6)); textSize = 13f }
+        form.addView(posName)
+        value = field(form, "Bill ki kul rakam (tax mila ke)", fmt(inv.value), decimal = true)
+
+        buyer.doAfterTextChanged { refreshKind() }
+        pos.doAfterTextChanged { refreshKind() }
+
+        form.addView(TextView(this).apply {
+            text = "Items (rate-wise)"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, dp(16), 0, dp(4))
+        })
+        linesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        form.addView(linesBox)
+        (if (inv.lines.isEmpty()) listOf(Gst.Line()) else inv.lines).forEach(::addLine)
+
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(button("+ Item jodo") { addLine(Gst.Line(rt = selectedRate(lineViews.lastOrNull()))) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(button("Tax rate se bharo") { autoTax() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        form.addView(row)
+
+        val scroll = ScrollView(this).apply { addView(form) }
+        val bottom = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        bottom.addView(button(if (index >= 0) "Cancel" else "Ye bill chhodo") { setResult(Activity.RESULT_CANCELED); finish() },
+            LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottom.addView(button("✅ Save") { save() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
+        root.addView(bottom)
+        setContentView(root)
+        refreshKind()
+    }
+
+    private fun refreshKind() {
+        val b = buyer.text.toString().trim().uppercase()
+        val p = pos.text.toString().trim()
+        posName.text = Gst.STATES[p]?.let { "📍 $it" + if (own.isNotEmpty()) (if (p == own.take(2)) " — apna state (CGST + SGST)" else " — doosra state (IGST)") else "" }
+            ?: "⚠️ State code galat hai"
+        kind.text = when {
+            b.isEmpty() -> "🧍 B2C bill (B2CS me jayega)"
+            Gst.gstinOk(b) -> "🏢 B2B bill (party GSTIN ke saath)"
+            else -> "⚠️ Party GSTIN sahi nahi lag raha"
+        }
+    }
+
+    private fun addLine(l: Gst.Line) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable().apply {
+                setStroke(dp(1), Color.parseColor("#555555"))
+                cornerRadius = dp(8).toFloat()
+            }
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+        }
+        val lv = LineViews(card)
+        val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(this).apply { text = "Item"; setTypeface(null, Typeface.BOLD) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        head.addView(Button(this).apply {
+            text = "Hatao"
+            isAllCaps = false
+            setOnClickListener {
+                if (lineViews.size > 1) { linesBox.removeView(card); lineViews.remove(lv) }
+            }
+        })
+        card.addView(head)
+        lv.desc = field(card, "Item ka naam", l.desc)
+        val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lv.hsn = field(r1, "HSN / SAC", l.hsn, number = true, weight = true)
+        lv.qty = field(r1, "Qty", fmt(l.qty), decimal = true, weight = true)
+        card.addView(r1)
+        val r2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        lv.uqc = spinner(r2, "Unit", Gst.UQC, Gst.UQC.indexOf(Gst.normUqc(l.uqc)).coerceAtLeast(0))
+        lv.rt = spinner(r2, "GST %", Gst.RATES.map { fmt(it) + "%" }, Gst.RATES.indexOfFirst { it == Gst.nearRate(l.rt) }.coerceAtLeast(0))
+        card.addView(r2)
+        lv.tx = field(card, "Taxable rakam", fmt(l.txval), decimal = true)
+        val r3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lv.cg = field(r3, "CGST", fmt(l.camt), decimal = true, weight = true)
+        lv.sg = field(r3, "SGST", fmt(l.samt), decimal = true, weight = true)
+        card.addView(r3)
+        val r4 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lv.ig = field(r4, "IGST", fmt(l.iamt), decimal = true, weight = true)
+        lv.cs = field(r4, "Cess", fmt(l.csamt), decimal = true, weight = true)
+        card.addView(r4)
+        lineViews += lv
+        linesBox.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(6), 0, dp(6)) })
+    }
+
+    private fun selectedRate(lv: LineViews?): Double = lv?.let { Gst.RATES[it.rt.selectedItemPosition] } ?: 18.0
+
+    private fun d(e: EditText) = e.text.toString().replace(",", "").trim().toDoubleOrNull() ?: 0.0
+
+    private fun autoTax() {
+        val p = pos.text.toString().trim()
+        val home = own.ifEmpty { seller.text.toString().trim() }.take(2)
+        val intra = p == home
+        lineViews.forEach { lv ->
+            val rt = selectedRate(lv)
+            val tx = d(lv.tx)
+            if (intra) {
+                val h = Gst.r2(tx * rt / 200)
+                lv.cg.setText(fmt(h)); lv.sg.setText(fmt(h)); lv.ig.setText("0")
+            } else {
+                lv.ig.setText(fmt(Gst.r2(tx * rt / 100))); lv.cg.setText("0"); lv.sg.setText("0")
+            }
+        }
+        val total = lineViews.sumOf { d(it.tx) + d(it.ig) + d(it.cg) + d(it.sg) + d(it.cs) }
+        if (d(value) == 0.0) value.setText(fmt(Gst.r2(total)))
+    }
+
+    private fun collect(): Gst.Inv = Gst.Inv(
+        seller = seller.text.toString().trim().uppercase(),
+        buyer = buyer.text.toString().trim().uppercase().replace(" ", ""),
+        party = party.text.toString().trim(),
+        inum = inum.text.toString().trim(),
+        idt = Gst.normDate(idt.text.toString()),
+        pos = pos.text.toString().trim().padStart(2, '0'),
+        value = d(value),
+        lines = lineViews.map { lv ->
+            Gst.Line(
+                hsn = lv.hsn.text.toString().replace(Regex("\\D"), ""),
+                desc = lv.desc.text.toString().trim(),
+                uqc = Gst.UQC[lv.uqc.selectedItemPosition],
+                qty = d(lv.qty), rt = selectedRate(lv), txval = d(lv.tx),
+                iamt = d(lv.ig), camt = d(lv.cg), samt = d(lv.sg), csamt = d(lv.cs)
+            )
+        }.filter { it.txval != 0.0 || it.hsn.isNotEmpty() || it.desc.isNotEmpty() }.toMutableList()
+    )
+
+    private fun save() {
+        val v = collect()
+        if (v.value == 0.0) v.value = Gst.r2(v.txval() + v.tax())
+        val probs = Gst.invProblems(v, own.ifEmpty { v.seller })
+        if (probs.isEmpty()) {
+            finishWith(v)
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("Ye dekh lijiye")
+                .setMessage(probs.joinToString("\n") { "• $it" })
+                .setPositiveButton("Theek karta hoon", null)
+                .setNegativeButton("Aise hi save karo") { _, _ -> finishWith(v) }
+                .show()
+        }
+    }
+
+    private fun finishWith(v: Gst.Inv) {
+        v.notes = ""
+        setResult(Activity.RESULT_OK, Intent().putExtra(EXTRA_INV, v.toJson().toString()).putExtra(EXTRA_INDEX, index))
+        finish()
+    }
+
+    // ---------------- helpers ----------------
+
+    private fun fmt(x: Double): String =
+        if (x == 0.0) "" else if (x == Math.floor(x)) x.toLong().toString() else Gst.r2(x).toString()
+
+    private fun field(
+        parent: LinearLayout, label: String, v: String, caps: Boolean = false, number: Boolean = false,
+        decimal: Boolean = false, weight: Boolean = false
+    ): EditText {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(4), dp(2), 0)
+        }
+        box.addView(TextView(this).apply { text = label; textSize = 12f; alpha = 0.75f })
+        val e = EditText(this).apply {
+            setText(v)
+            isSingleLine = true
+            inputType = when {
+                decimal -> InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+                number -> InputType.TYPE_CLASS_NUMBER
+                caps -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS
+                else -> InputType.TYPE_CLASS_TEXT
+            }
+        }
+        box.addView(e)
+        parent.addView(box, if (weight) LinearLayout.LayoutParams(0, WRAP, 1f) else LinearLayout.LayoutParams(MATCH, WRAP))
+        return e
+    }
+
+    private fun spinner(parent: LinearLayout, label: String, items: List<String>, sel: Int): Spinner {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(2), dp(4), dp(2), 0)
+        }
+        box.addView(TextView(this).apply { text = label; textSize = 12f; alpha = 0.75f })
+        val s = Spinner(this).apply {
+            adapter = ArrayAdapter(this@InvoiceActivity, android.R.layout.simple_spinner_dropdown_item, items)
+            setSelection(sel)
+        }
+        box.addView(s)
+        parent.addView(box, LinearLayout.LayoutParams(0, WRAP, 1f))
+        return s
+    }
+
+    private fun button(t: String, f: () -> Unit) = Button(this).apply {
+        text = t
+        isAllCaps = false
+        setOnClickListener { f() }
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+}

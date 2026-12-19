@@ -139,6 +139,7 @@ object Store {
         "pdf" -> "application/pdf"
         "docx" -> Ocr.DOCX_MIME
         "jpg", "jpeg" -> "image/jpeg"
+        "json" -> "application/json"
         else -> "text/plain"
     }
 }

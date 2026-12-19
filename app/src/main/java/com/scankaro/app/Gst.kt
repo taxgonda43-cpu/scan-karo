@@ -1,0 +1,500 @@
+package com.scankaro.app
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.TreeMap
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * GSTR-1 (R1) — bill padhna, data rakhna aur GST portal ka offline JSON (GST3.2.2) banana.
+ * Format user ke "GSTR-1 JSON Maker" tool jaisa hi: b2b, b2cs, hsn (hsn_b2b / hsn_b2c), doc_issue.
+ */
+object Gst {
+
+    val RATES = doubleArrayOf(0.0, 0.1, 0.25, 1.0, 1.5, 3.0, 5.0, 6.0, 7.5, 12.0, 18.0, 28.0, 40.0)
+    val UQC = ("NA BAG BAL BDL BKL BOU BOX BTL BUN CAN CBM CCM CMS CTN DOZ DRM GGK GMS GRS GYD KGS KLR KME " +
+        "LTR MLT MTR MTS NOS OTH PAC PCS PRS QTL ROL SET SQF SQM SQY TBS TGM THD TON TUB UGS UNT YDS").split(" ")
+    val STATES = linkedMapOf(
+        "01" to "Jammu & Kashmir", "02" to "Himachal Pradesh", "03" to "Punjab", "04" to "Chandigarh",
+        "05" to "Uttarakhand", "06" to "Haryana", "07" to "Delhi", "08" to "Rajasthan", "09" to "Uttar Pradesh",
+        "10" to "Bihar", "11" to "Sikkim", "12" to "Arunachal Pradesh", "13" to "Nagaland", "14" to "Manipur",
+        "15" to "Mizoram", "16" to "Tripura", "17" to "Meghalaya", "18" to "Assam", "19" to "West Bengal",
+        "20" to "Jharkhand", "21" to "Odisha", "22" to "Chhattisgarh", "23" to "Madhya Pradesh", "24" to "Gujarat",
+        "26" to "Dadra Nagar Haveli & Daman Diu", "27" to "Maharashtra", "29" to "Karnataka", "30" to "Goa",
+        "31" to "Lakshadweep", "32" to "Kerala", "33" to "Tamil Nadu", "34" to "Puducherry",
+        "35" to "Andaman & Nicobar", "36" to "Telangana", "37" to "Andhra Pradesh", "38" to "Ladakh",
+        "96" to "Foreign Country", "97" to "Other Territory"
+    )
+    val MON = arrayOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+    private val MONS = MON.mapIndexed { i, m -> m.lowercase() to i + 1 }.toMap()
+
+    fun r2(x: Double): Double = Math.round(x * 100.0) / 100.0
+    fun nearRate(x: Double): Double = RATES.minByOrNull { abs(it - x) } ?: 0.0
+
+    // ---------------- GSTIN ----------------
+
+    private const val CH = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    private val G1 = Regex("^[0-9]{2}[A-Z0-9]{10}[0-9A-Z]Z[0-9A-Z]$")
+    private val G2 = Regex("^[0-9]{2}[A-Z0-9]{11}[0-9A-Z]$")
+
+    fun gstinOk(g0: String?): Boolean {
+        val g = (g0 ?: "").uppercase()
+        if (!G1.matches(g) && !G2.matches(g)) return false
+        var s = 0
+        for (i in 0 until 14) {
+            val p = CH.indexOf(g[i]) * (if (i % 2 == 1) 2 else 1)
+            s += p / 36 + p % 36
+        }
+        return CH[(36 - s % 36) % 36] == g[14]
+    }
+
+    private fun toDigit(c: Char) = when (c) {
+        'O', 'D', 'Q' -> '0'; 'I', 'L' -> '1'; 'Z' -> '2'; 'S' -> '5'; 'B' -> '8'; 'G' -> '6'; else -> c
+    }
+
+    private fun toAlpha(c: Char) = when (c) {
+        '0' -> 'O'; '1' -> 'I'; '2' -> 'Z'; '5' -> 'S'; '8' -> 'B'; '6' -> 'G'; else -> c
+    }
+
+    /** Photo padhne me O/0, I/1, S/5 jaisi galti ho jaati hai — GSTIN ke dhaanche se theek karta hai */
+    private fun fixGstin(t: String): String? {
+        if (gstinOk(t)) return t
+        if (t.length != 15) return null
+        val c = t.toCharArray()
+        for (i in intArrayOf(0, 1, 7, 8, 9, 10)) c[i] = toDigit(c[i])
+        for (i in intArrayOf(2, 3, 4, 5, 6, 11)) c[i] = toAlpha(c[i])
+        if (c[13] == '2') c[13] = 'Z'
+        val s = String(c)
+        return if (gstinOk(s)) s else null
+    }
+
+    fun findGstins(text: String): List<String> =
+        Regex("[0-9A-Z]{15}").findAll(text.uppercase()).mapNotNull { fixGstin(it.value) }.distinct().toList()
+
+    // ---------------- Data ----------------
+
+    class Line(
+        var hsn: String = "", var desc: String = "", var uqc: String = "NOS", var qty: Double = 0.0,
+        var rt: Double = 18.0, var txval: Double = 0.0, var iamt: Double = 0.0, var camt: Double = 0.0,
+        var samt: Double = 0.0, var csamt: Double = 0.0
+    ) {
+        fun tax() = iamt + camt + samt + csamt
+
+        fun toJson() = JSONObject().put("hsn", hsn).put("desc", desc).put("uqc", uqc).put("qty", qty).put("rt", rt)
+            .put("txval", txval).put("iamt", iamt).put("camt", camt).put("samt", samt).put("csamt", csamt)
+
+        companion object {
+            fun from(o: JSONObject) = Line(
+                o.optString("hsn"), o.optString("desc"), o.optString("uqc", "NOS"), o.optDouble("qty", 0.0),
+                o.optDouble("rt", 18.0), o.optDouble("txval", 0.0), o.optDouble("iamt", 0.0),
+                o.optDouble("camt", 0.0), o.optDouble("samt", 0.0), o.optDouble("csamt", 0.0)
+            )
+        }
+    }
+
+    class Inv(
+        var seller: String = "", var buyer: String = "", var party: String = "", var inum: String = "",
+        var idt: String = "", var pos: String = "", var value: Double = 0.0,
+        val lines: MutableList<Line> = mutableListOf(), var notes: String = ""
+    ) {
+        fun isB2B(own: String) = gstinOk(buyer) && !buyer.equals(own, true)
+        fun txval() = lines.sumOf { it.txval }
+        fun tax() = lines.sumOf { it.tax() }
+
+        fun toJson(): JSONObject = JSONObject().put("seller", seller).put("buyer", buyer).put("party", party)
+            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes)
+            .put("lines", JSONArray().apply { lines.forEach { put(it.toJson()) } })
+
+        companion object {
+            fun from(o: JSONObject): Inv {
+                val arr = o.optJSONArray("lines") ?: JSONArray()
+                return Inv(
+                    o.optString("seller"), o.optString("buyer"), o.optString("party"), o.optString("inum"),
+                    o.optString("idt"), o.optString("pos"), o.optDouble("value", 0.0),
+                    MutableList(arr.length()) { Line.from(arr.getJSONObject(it)) }, o.optString("notes")
+                )
+            }
+        }
+    }
+
+    class R1(var gstin: String = "", var fp: String = "", val invs: MutableList<Inv> = mutableListOf())
+
+    private fun r1File(c: Context) = File(c.filesDir, "r1_current.json")
+
+    fun load(c: Context): R1 = try {
+        val o = JSONObject(r1File(c).readText())
+        val arr = o.optJSONArray("invs") ?: JSONArray()
+        R1(o.optString("gstin"), o.optString("fp"), MutableList(arr.length()) { Inv.from(arr.getJSONObject(it)) })
+    } catch (e: Exception) {
+        R1()
+    }
+
+    fun save(c: Context, r: R1) {
+        val o = JSONObject().put("gstin", r.gstin).put("fp", r.fp)
+            .put("invs", JSONArray().apply { r.invs.forEach { put(it.toJson()) } })
+        r1File(c).writeText(o.toString())
+    }
+
+    // ---------------- Bill padhna ----------------
+
+    private val MONEY = Regex("(?:\\d{1,3}(?:,\\d{2,3})+|\\d+)\\.\\d{2}\\b")
+    private const val DATE_RX = "(\\d{1,2}[-/. ](?:\\d{1,2}|[A-Za-z]{3,9})[-/. ,]+\\d{2,4})"
+    private val IC = setOf(RegexOption.IGNORE_CASE)
+
+    private fun num(s: String) = s.replace(",", "").toDoubleOrNull() ?: 0.0
+
+    fun normDate(v0: String): String {
+        val v = v0.trim()
+        Regex("^(\\d{1,2})[-/. ](\\d{1,2})[-/. ](\\d{2,4})").find(v)?.let { m ->
+            val (d, mo, y) = m.destructured
+            return d.padStart(2, '0') + "-" + mo.padStart(2, '0') + "-" + (if (y.length == 2) "20$y" else y)
+        }
+        Regex("^(\\d{1,2})[-/. ]([A-Za-z]{3,9})[-/. ,]+(\\d{2,4})").find(v)?.let { m ->
+            val mo = MONS[m.groupValues[2].take(3).lowercase()] ?: return v
+            val y = m.groupValues[3]
+            return m.groupValues[1].padStart(2, '0') + "-" + mo.toString().padStart(2, '0') + "-" +
+                (if (y.length == 2) "20$y" else y)
+        }
+        Regex("^(\\d{4})-(\\d{2})-(\\d{2})").find(v)?.let {
+            return "${it.groupValues[3]}-${it.groupValues[2]}-${it.groupValues[1]}"
+        }
+        return v
+    }
+
+    fun dateOk(d: String) = Regex("^(0[1-9]|[12]\\d|3[01])-(0[1-9]|1[0-2])-20\\d{2}$").matches(d)
+
+    fun normUqc(u0: String): String {
+        val u = u0.uppercase().trim().split(Regex("[-\\s]"))[0].replace(".", "")
+        val al = mapOf(
+            "BAGS" to "BAG", "BOTTLES" to "BTL", "CARTONS" to "CTN", "ROLLS" to "ROL", "PKT" to "PAC",
+            "PACKETS" to "PAC", "TONNES" to "TON", "QUINTAL" to "QTL", "QNTL" to "QTL", "SQFT" to "SQF",
+            "PIECES" to "PCS", "PIECE" to "PCS", "PC" to "PCS", "NO" to "NOS", "NUMBERS" to "NOS", "KG" to "KGS",
+            "KILOGRAMS" to "KGS", "MT" to "MTS", "TONNE" to "TON", "LITRE" to "LTR", "LTRS" to "LTR",
+            "BOXES" to "BOX", "PAIR" to "PRS", "SETS" to "SET", "UNITS" to "UNT", "DOZEN" to "DOZ", "GM" to "GMS",
+            "GRAMS" to "GMS", "MTRS" to "MTR", "METER" to "MTR"
+        )
+        val v = al[u] ?: u
+        return if (v in UQC) v else if (v.isEmpty()) "NOS" else "OTH"
+    }
+
+    fun findInum(t: String): String {
+        val m = Regex(
+            "(?:invoice|inv|bill)\\.?\\s*(?:no|number|num|#)\\.?\\s*[:\\-]?\\s*([A-Za-z0-9][A-Za-z0-9/\\-_.]{0,24})", IC
+        ).find(t) ?: return ""
+        val v = m.groupValues[1].trimEnd('.', ',', '-')
+        return if (v.any { it.isDigit() }) v.take(16) else ""
+    }
+
+    /**
+     * Bill ka text padh kar jitna mil sake utna bharta hai.
+     * Jo nahi mila wo "notes" me likhta hai, taaki check screen pe user bhar de.
+     */
+    fun parse(text: String, own: String): Inv {
+        val t = text.replace(Regex("₹|Rs\\.?|INR"), " ").replace('\t', ' ')
+        val lines = t.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val inv = Inv()
+        val notes = mutableListOf<String>()
+        val ownU = own.uppercase()
+
+        val gs = findGstins(t)
+        inv.seller = if (ownU.isNotEmpty() && ownU in gs) ownU else gs.firstOrNull() ?: ""
+        inv.buyer = gs.firstOrNull { it != inv.seller } ?: ""
+
+        inv.inum = findInum(t)
+        val dm = Regex("(?:invoice|inv|bill)\\.?\\s*date\\s*[:\\-]?\\s*$DATE_RX", IC).find(t)
+            ?: Regex("\\bdated?\\s*[:\\-]?\\s*$DATE_RX", IC).find(t)
+            ?: Regex(DATE_RX).find(t)
+        inv.idt = dm?.let { normDate(it.groupValues[1]) } ?: ""
+
+        fun amtOn(rx: Regex): Double? {
+            var v: Double? = null
+            for (l in lines) {
+                val mm = rx.find(l) ?: continue
+                val ms = MONEY.findAll(l.substring(mm.range.last + 1)).toList()
+                if (ms.isNotEmpty()) v = num(ms.last().value)
+            }
+            return v
+        }
+
+        var tx = amtOn(Regex("sub\\s*-?\\s*total|taxable\\s*(?:value|amount|amt)|total\\s*taxable|total\\s*before\\s*tax|assessable\\s*value", IC))
+        val cg = amtOn(Regex("\\bcgst\\b(?!.*\\bsgst\\b)", IC)) ?: 0.0
+        val sg = amtOn(Regex("\\b(?:sgst|utgst)\\b(?!.*\\bcgst\\b)", IC)) ?: 0.0
+        val ig = amtOn(Regex("\\bigst\\b", IC)) ?: 0.0
+        val cs = amtOn(Regex("\\bcess\\b", IC)) ?: 0.0
+        var tot = amtOn(Regex("(?:grand|invoice|net|bill)\\s*total|total\\s*(?:invoice\\s*)?(?:amount|value)|amount\\s*payable|total\\s*amt|^total\\b", IC))
+        val tax = cg + sg + ig + cs
+        if (tx == null && tot != null) tx = r2(tot - tax)
+        if (tot == null && tx != null) tot = r2(tx + tax)
+
+        val pct = { rx: Regex -> rx.find(t)?.groupValues?.get(1)?.toDoubleOrNull() }
+        var rt = if (ig > 0) pct(Regex("\\bigst\\b[^%\\n]{0,12}?(\\d+(?:\\.\\d+)?)\\s*%", IC)) ?: 0.0
+        else (pct(Regex("\\bcgst\\b[^%\\n]{0,12}?(\\d+(?:\\.\\d+)?)\\s*%", IC)) ?: 0.0) * 2
+        if (rt == 0.0 && tax > 0 && (tx ?: 0.0) > 0) rt = (cg + sg + ig) / tx!! * 100
+        rt = nearRate(rt)
+
+        // Items: "1. Naam ... HSN qty unit ... amount"
+        class It(val name: String, val hsn: String, val qty: Double, val uqc: String, val w: Double)
+        val items = mutableListOf<It>()
+        val irx = Regex("^\\s*\\d{1,3}[.)]?\\s+(.+?)\\s+(\\d{4}|\\d{6}|\\d{8})\\b(?:\\s+(\\d+(?:\\.\\d+)?)\\s*([A-Za-z][A-Za-z.]{0,9})?)?")
+        for (l in lines) {
+            val m = irx.find(l) ?: continue
+            val ms = MONEY.findAll(l).toList()
+            if (ms.isEmpty()) continue
+            items += It(
+                m.groupValues[1].trim().take(60), m.groupValues[2], m.groupValues[3].toDoubleOrNull() ?: 0.0,
+                normUqc(m.groupValues[4]), num(ms.last().value)
+            )
+        }
+        if (items.isEmpty()) {
+            val h = Regex("\\b(?:hsn|sac)(?:\\s*/\\s*sac)?(?:\\s*code)?\\s*[:\\-]?\\s*(\\d{4,8})\\b", IC).find(t)?.groupValues?.get(1) ?: ""
+            items += It("", h, 0.0, "NOS", tx ?: 0.0)
+        }
+
+        // taxable aur tax ko items me line amount ke anupaat me baantna
+        val txv = tx ?: 0.0
+        val wSum = items.sumOf { it.w }.takeIf { it > 0 } ?: items.size.toDouble()
+        val acc = DoubleArray(5)
+        val anyW = items.sumOf { x -> x.w } > 0
+        items.forEachIndexed { k, item ->
+            val f = (if (anyW) item.w else 1.0) / wSum
+            val last = k == items.size - 1
+            val tot5 = doubleArrayOf(txv, ig, cg, sg, cs)
+            val v = DoubleArray(5) { q -> if (last) r2(tot5[q] - acc[q]) else r2(tot5[q] * f) }
+            for (q in 0 until 5) acc[q] = r2(acc[q] + v[q])
+            inv.lines += Line(item.hsn, item.name, item.uqc, item.qty, rt, v[0], v[1], v[2], v[3], v[4])
+        }
+
+        // Place of supply
+        val pm = Regex("(?:place\\s*of\\s*supply|state\\s*code)\\s*[:\\-(]*\\s*(\\d{2})\\b", IC).find(t)
+        inv.pos = pm?.groupValues?.get(1)?.takeIf { STATES.containsKey(it) } ?: run {
+            val l = lines.firstOrNull { Regex("place\\s*of\\s*supply", IC).containsMatchIn(it) }
+            STATES.entries.firstOrNull { e -> l != null && l.contains(e.value, true) }?.key
+        } ?: (inv.buyer.ifEmpty { inv.seller }).take(2)
+        inv.value = r2(tot ?: 0.0)
+
+        if (inv.seller.isEmpty()) notes += "Bechne wale ka GSTIN nahi mila"
+        if (inv.inum.isEmpty()) notes += "Invoice no. nahi mila"
+        if (!dateOk(inv.idt)) notes += "Date nahi mili"
+        if (txv == 0.0) notes += "Taxable rakam nahi mili"
+        if (inv.lines.any { !Regex("^\\d{4,8}$").matches(it.hsn) }) notes += "HSN nahi mila"
+        inv.notes = notes.joinToString(" • ")
+        return inv
+    }
+
+    /**
+     * Kai pages: naya invoice number aane pe naya bill, bina number wala page pichhle bill ka hissa.
+     */
+    fun parsePages(pages: List<String>, own: String): List<Inv> {
+        val groups = mutableListOf<StringBuilder>()
+        var cur = ""
+        for (p in pages) {
+            if (p.isBlank()) continue
+            val n = findInum(p)
+            if (groups.isEmpty() || (n.isNotEmpty() && n != cur)) {
+                groups += StringBuilder(p)
+                if (n.isNotEmpty()) cur = n
+            } else {
+                groups.last().append('\n').append(p)
+            }
+        }
+        return groups.map { parse(it.toString(), own) }
+    }
+
+    // ---------------- Jaanch ----------------
+
+    fun invProblems(v: Inv, own: String): List<String> {
+        val p = mutableListOf<String>()
+        if (v.inum.isBlank()) p += "Invoice no. khaali hai"
+        if (v.inum.length > 16) p += "Invoice no. 16 akshar se lamba hai"
+        if (!dateOk(v.idt)) p += "Date dd-mm-yyyy me chahiye"
+        if (!STATES.containsKey(v.pos)) p += "POS (state code) galat hai"
+        if (v.buyer.isNotBlank() && !gstinOk(v.buyer)) p += "Party GSTIN galat hai (khaali chhodein to B2C maana jayega)"
+        if (own.isNotEmpty() && v.seller.isNotBlank() && !v.seller.equals(own, true)) p += "Bill aapke GSTIN ka nahi lagta (${v.seller})"
+        if (v.lines.isEmpty()) p += "Koi item nahi hai"
+        val intra = v.pos == own.take(2)
+        v.lines.forEachIndexed { i, l ->
+            val n = "Item ${i + 1}"
+            if (!Regex("^\\d{4,8}$").matches(l.hsn)) p += "$n: HSN 4 se 8 ankon ka chahiye"
+            if (l.txval <= 0) p += "$n: taxable rakam khaali hai"
+            if (RATES.none { it == l.rt }) p += "$n: rate ${l.rt}% sahi nahi"
+            if (own.isNotEmpty() && l.rt > 0) {
+                if (intra && l.iamt > 0) p += "$n: apne state me sale par IGST nahi, CGST+SGST lagta hai"
+                if (!intra && (l.camt > 0 || l.samt > 0)) p += "$n: doosre state me sale par IGST lagta hai"
+            }
+            val want = l.txval * l.rt / 100
+            if (abs(want - (l.iamt + l.camt + l.samt)) > max(1.5, l.txval * 0.002)) p += "$n: tax rate se mel nahi khata"
+        }
+        return p
+    }
+
+    // ---------------- JSON ----------------
+
+    private fun obj(vararg p: Pair<String, Any?>): TreeMap<String, Any?> = TreeMap<String, Any?>().apply { p.forEach { put(it.first, it.second) } }
+
+    private fun numStr(d: Double): String {
+        val b = BigDecimal(d).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros()
+        return if (b.signum() == 0) "0" else b.toPlainString()
+    }
+
+    private fun write(v: Any?): String = when (v) {
+        null -> "null"
+        is String -> JSONObject.quote(v)
+        is Int, is Long -> v.toString()
+        is Double -> numStr(v)
+        is Map<*, *> -> v.entries.joinToString(",", "{", "}") { JSONObject.quote(it.key.toString()) + ":" + write(it.value) }
+        is List<*> -> v.joinToString(",", "[", "]") { write(it) }
+        else -> JSONObject.quote(v.toString())
+    }
+
+    /** CGST aur SGST me 1-2 paise ka farq ho to barabar */
+    private fun eqCS(c: Double, s: Double): Pair<Double, Double> =
+        if (c != 0.0 && s != 0.0 && c != s && abs(c - s) <= 0.05) r2((c + s) / 2).let { it to it } else c to s
+
+    private fun taxObj(l: Line, intra: Boolean): TreeMap<String, Any?> {
+        val o = obj("csamt" to r2(l.csamt))
+        if (intra) {
+            val e = eqCS(r2(l.camt), r2(l.samt))
+            o["camt"] = e.first; o["samt"] = e.second
+        } else o["iamt"] = r2(l.iamt)
+        return o
+    }
+
+    private fun sum(ls: List<Line>) = Line(
+        txval = ls.sumOf { it.txval }, iamt = ls.sumOf { it.iamt }, camt = ls.sumOf { it.camt },
+        samt = ls.sumOf { it.samt }, csamt = ls.sumOf { it.csamt }
+    )
+
+    private fun dateKey(d: String) = Regex("^(\\d{2})-(\\d{2})-(\\d{4})$").find(d)?.let {
+        it.groupValues[3] + it.groupValues[2] + it.groupValues[1]
+    } ?: d
+
+    private fun ascii(s: String) = s.replace("₹", "Rs ").replace(Regex("[^\\x20-\\x7E]"), "")
+        .replace(Regex("\\s+"), " ").trim().take(30)
+
+    private fun hsnArr(lines: List<Line>): List<TreeMap<String, Any?>> {
+        val m = LinkedHashMap<String, Line>()
+        for (l in lines) {
+            val sv = l.hsn.startsWith("99")
+            val u = if (sv) "NA" else if (l.uqc.isNotEmpty() && l.uqc != "NA") l.uqc else "OTH"
+            val rt = nearRate(l.rt)
+            val k = "${l.hsn}|$u|$rt"
+            val o = m.getOrPut(k) { Line(hsn = l.hsn, desc = ascii(l.desc), uqc = u, qty = 0.0, rt = rt) }
+            if (!sv) o.qty = r2(o.qty + l.qty)
+            o.txval = r2(o.txval + l.txval); o.iamt = r2(o.iamt + l.iamt); o.camt = r2(o.camt + l.camt)
+            o.samt = r2(o.samt + l.samt); o.csamt = r2(o.csamt + l.csamt)
+        }
+        return m.values.mapIndexed { i, o ->
+            obj(
+                "num" to i + 1, "hsn_sc" to o.hsn, "uqc" to o.uqc, "qty" to o.qty, "rt" to o.rt,
+                "txval" to o.txval, "iamt" to o.iamt, "camt" to o.camt, "samt" to o.samt, "csamt" to o.csamt
+            ).apply { if (o.desc.isNotEmpty()) put("desc", o.desc) }
+        }
+    }
+
+    class Series(val from: String, val to: String, val totnum: Int, val cancel: Int)
+
+    /** Bill numbers se Docs Issued ki series: beech ke gayab number = cancelled */
+    fun series(inums: List<String>): List<Series> {
+        val out = mutableListOf<Series>()
+        val tail = Regex("(\\d+)(\\D*)$")
+        val groups = LinkedHashMap<String, MutableList<Pair<Long, String>>>()
+        for (n in inums.map { it.trim() }.filter { it.isNotEmpty() }.distinct()) {
+            val m = tail.find(n)
+            if (m == null || m.groupValues[1].length > 15) { out += Series(n, n, 1, 0); continue }
+            val key = n.substring(0, m.range.first) + "#" + m.groupValues[2] + "|" +
+                (if (m.groupValues[1].startsWith("0")) m.groupValues[1].length else 0)
+            groups.getOrPut(key) { mutableListOf() } += m.groupValues[1].toLong() to n
+        }
+        for (g in groups.values) {
+            val s = g.sortedBy { it.first }
+            val span = (s.last().first - s.first().first + 1).toInt()
+            val tot = if (span > s.size + 500) s.size else span
+            out += Series(s.first().second.take(16), s.last().second.take(16), tot, tot - s.size)
+        }
+        return out
+    }
+
+    fun build(r: R1): String {
+        val own = r.gstin.uppercase()
+        val st = own.take(2)
+        val root = obj("gstin" to own, "fp" to r.fp, "version" to "GST3.2.2", "hash" to "hash")
+        val b2b = r.invs.filter { it.isB2B(own) }
+        val b2c = r.invs.filter { !it.isB2B(own) }
+
+        if (b2b.isNotEmpty()) {
+            root["b2b"] = b2b.groupBy { it.buyer.uppercase() }.toSortedMap().map { (ctin, invs) ->
+                obj("ctin" to ctin, "inv" to invs.sortedWith(compareBy({ dateKey(it.idt) }, { it.inum })).map { v ->
+                    val intra = v.pos == st
+                    obj(
+                        "inum" to v.inum.trim(), "idt" to v.idt, "val" to r2(v.value), "pos" to v.pos,
+                        "rchrg" to "N", "inv_typ" to "R",
+                        "itms" to v.lines.groupBy { nearRate(it.rt) }.toSortedMap().map { (rt, ls) ->
+                            val s = sum(ls)
+                            obj("num" to (Math.round(rt * 100) + 1).toInt(), "itm_det" to taxObj(s, intra).apply {
+                                put("rt", rt); put("txval", r2(s.txval))
+                            })
+                        })
+                })
+            }
+        }
+
+        if (b2c.isNotEmpty()) {
+            val m = TreeMap<String, MutableList<Line>>()
+            b2c.forEach { v -> v.lines.forEach { l -> m.getOrPut(v.pos + "|" + String.format("%06.2f", nearRate(l.rt))) { mutableListOf() } += l } }
+            root["b2cs"] = m.map { (k, ls) ->
+                val pos = k.substringBefore('|')
+                val intra = pos == st
+                val s = sum(ls)
+                taxObj(s, intra).apply {
+                    put("sply_ty", if (intra) "INTRA" else "INTER"); put("pos", pos); put("typ", "OE")
+                    put("rt", nearRate(ls[0].rt)); put("txval", r2(s.txval))
+                }
+            }
+        }
+
+        val hb = hsnArr(b2b.flatMap { it.lines })
+        val hc = hsnArr(b2c.flatMap { it.lines })
+        if (hb.isNotEmpty() || hc.isNotEmpty()) {
+            root["hsn"] = obj().apply {
+                if (hb.isNotEmpty()) put("hsn_b2b", hb)
+                if (hc.isNotEmpty()) put("hsn_b2c", hc)
+            }
+        }
+
+        val ser = series(r.invs.map { it.inum })
+        if (ser.isNotEmpty()) {
+            root["doc_issue"] = obj("doc_det" to listOf(obj(
+                "doc_num" to 1, "doc_typ" to "Invoices for outward supply",
+                "docs" to ser.mapIndexed { i, s ->
+                    obj("num" to i + 1, "from" to s.from, "to" to s.to, "totnum" to s.totnum,
+                        "cancel" to s.cancel, "net_issue" to s.totnum - s.cancel)
+                }
+            )))
+        }
+        return write(root)
+    }
+
+    /** Return banane se pehle rokne wali galtiyan */
+    fun validate(r: R1): List<String> {
+        val e = mutableListOf<String>()
+        if (!gstinOk(r.gstin)) e += "Upar apna GSTIN sahi bhariye"
+        if (!Regex("^(0[1-9]|1[0-2])20\\d{2}$").matches(r.fp)) e += "Return period MMYYYY me bhariye (jaise 122026)"
+        if (r.invs.isEmpty()) e += "Ek bhi bill nahi hai"
+        val seen = HashSet<String>()
+        r.invs.forEach { v ->
+            if (!seen.add(v.inum.trim().uppercase())) e += "Bill ${v.inum} do baar hai"
+            invProblems(v, r.gstin).filter { !it.contains("mel nahi") && !it.contains("aapke GSTIN") }
+                .forEach { e += "Bill ${v.inum.ifBlank { "(bina number)" }}: $it" }
+        }
+        return e
+    }
+
+    fun fpOf(idt: String): String = if (dateOk(idt)) idt.substring(3, 5) + idt.substring(6) else ""
+    fun fpName(fp: String) = if (fp.length == 6) (MON.getOrNull(fp.take(2).toInt() - 1) ?: "?") + " " + fp.substring(2) else fp
+    fun money(x: Double) = "₹" + String.format(java.util.Locale("en", "IN"), "%,.2f", x)
+}

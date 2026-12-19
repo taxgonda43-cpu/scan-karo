@@ -272,6 +272,8 @@ class MainActivity : AppCompatActivity() {
         col.addView(grid(scanTools(), 4))
         col.addView(title("Convert", 16f))
         col.addView(grid(convertTools(), 4))
+        col.addView(title("GST", 16f))
+        col.addView(grid(listOf(Tool("🧾", "GST R1 JSON") { openGst(null) }), 4))
         col.addView(title("PDF Tools", 16f))
         col.addView(grid(pdfTools(), 4))
         return ScrollView(this).apply { addView(col) }
@@ -306,7 +308,7 @@ class MainActivity : AppCompatActivity() {
             Store.exportsDir(this).deleteRecursively()
             toast("Saaf ho gaya")
         })
-        col.addView(card("ℹ️  Scan Karo", "Version 2.0"))
+        col.addView(card("ℹ️  Scan Karo", "Version 3.0"))
         return ScrollView(this).apply { addView(col) }
     }
 
@@ -335,7 +337,7 @@ class MainActivity : AppCompatActivity() {
         Tool("🪪", "ID Card") { startScan(ScanMode.ID) },
         Tool("🔤", "To Text") { chooseOcrSource(false) },
         Tool("📝", "To Word") { chooseOcrSource(true) },
-        Tool("▦", "All") { showTab(2) },
+        Tool("🧾", "GST R1") { openGst(null) },
     )
 
     private fun scanTools() = listOf(
@@ -575,6 +577,7 @@ class MainActivity : AppCompatActivity() {
             "✏️  Naam badlo" to { rename(f) },
             "🔤  Text nikalo" to { runOcr(OcrSource.Pdf(f), false) },
             "📝  Word banao" to { runOcr(OcrSource.Pdf(f), true) },
+            "🧾  GST R1 mein daalo" to { openGst(f) },
             "🖼️  Photos banao" to { toImages(f) },
             "🗜️  Compress karo" to { compress(f) },
             "🔄  Rotate karo" to { rotate(f) },
@@ -797,6 +800,12 @@ class MainActivity : AppCompatActivity() {
         docAdapter?.refresh()
         toast(msg ?: "✅ ${f.nameWithoutExtension} ban gayi")
         openViewer(f)
+    }
+
+    private fun openGst(f: File?) {
+        val i = Intent(this, GstActivity::class.java)
+        if (f != null) i.putExtra(GstActivity.EXTRA_PDF, f.absolutePath)
+        startActivity(i)
     }
 
     private fun openViewer(f: File) {
