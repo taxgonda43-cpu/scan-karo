@@ -95,14 +95,20 @@ class GstActivity : AppCompatActivity() {
             setPadding(dp(14), dp(8), dp(14), dp(8))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        gstinEt = labeled(top, "Apna GSTIN", r1.gstin, 1.6f, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
-        fpEt = labeled(top, "Mahina (MMYYYY)", r1.fp, 1f, InputType.TYPE_CLASS_NUMBER)
+        gstinEt = labeled(top, "Apna GSTIN (optional)", r1.gstin, 1.5f, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
+        gstinEt.hint = "Bill se khud aayega"
+        fpEt = labeled(top, "Return ka mahina", "", 1.1f, InputType.TYPE_NULL)
+        fpEt.isFocusable = false
+        fpEt.isCursorVisible = false
+        fpEt.setOnClickListener { chooseMonth() }
         root.addView(top)
-        gstinEt.doAfterTextChanged { r1.gstin = it.toString().trim().uppercase(); Gst.save(this, r1); refresh() }
-        fpEt.doAfterTextChanged { r1.fp = it.toString().trim(); Gst.save(this, r1); refresh() }
+        gstinEt.doAfterTextChanged {
+            val g = it.toString().trim().uppercase()
+            if (g != r1.gstin) { r1.gstin = g; Gst.save(this, r1); refresh() }
+        }
 
         root.addView(TextView(this).apply {
-            text = "Sale bill scan kijiye. App bill padh kar B2B / B2C, HSN, tax aur Docs Issued khud bharega. Har bill save se pehle ek baar dikhayega."
+            text = "Bas sale bill scan kijiye. GSTIN aur mahina bill se khud aayenge. Mahina badalna ho (jaise Aug ka bill Nov ke return mein) to \"Return ka mahina\" dabaiye."
             textSize = 13f
             alpha = 0.8f
             setPadding(0, dp(6), 0, dp(6))
@@ -142,7 +148,7 @@ class GstActivity : AppCompatActivity() {
         list.setOnItemClickListener { _, _, p, _ -> edit(r1.invs[p], p, 0) }
         list.setOnItemLongClickListener { _, _, p, _ ->
             AlertDialog.Builder(this).setTitle("Bill ${r1.invs[p].inum} hatayein?")
-                .setPositiveButton("Hatao") { _, _ -> r1.invs.removeAt(p); Gst.save(this, r1); refresh() }
+                .setPositiveButton("Hatao") { _, _ -> r1.invs.removeAt(p); r1.autoFp(); Gst.save(this, r1); refresh() }
                 .setNegativeButton("Cancel", null).show()
             true
         }
@@ -158,14 +164,52 @@ class GstActivity : AppCompatActivity() {
         if (savedInstanceState == null) intent.getStringExtra(EXTRA_PDF)?.let { readPdf(File(it)) }
     }
 
+    private fun showMonth() {
+        fpEt.setText(
+            when {
+                r1.fp.length != 6 -> ""
+                r1.fpManual -> Gst.fpName(r1.fp) + " ✏️"
+                else -> Gst.fpName(r1.fp) + " (bill se)"
+            }
+        )
+        fpEt.hint = "Bill se khud aayega"
+    }
+
+    private fun chooseMonth() {
+        val cal = java.util.Calendar.getInstance()
+        val months = (0 until 18).map {
+            val m = cal.get(java.util.Calendar.MONTH) + 1
+            val y = cal.get(java.util.Calendar.YEAR)
+            cal.add(java.util.Calendar.MONTH, -1)
+            m.toString().padStart(2, '0') + y
+        }
+        val labels = arrayOf("🔄  Bill ki date se apne aap") + months.map { Gst.fpName(it) }
+        AlertDialog.Builder(this).setTitle("Ye bill kis mahine ke return mein jayenge?")
+            .setItems(labels) { _, w ->
+                if (w == 0) {
+                    r1.fpManual = false
+                    r1.autoFp()
+                } else {
+                    r1.fpManual = true
+                    r1.fp = months[w - 1]
+                }
+                Gst.save(this, r1)
+                refresh()
+            }.show()
+    }
+
     private fun refresh() {
+        showMonth()
+        val other = r1.invs.filter { r1.fp.length == 6 && Gst.fpOf(it.idt).isNotEmpty() && Gst.fpOf(it.idt) != r1.fp }
         val b = r1.invs.count { it.isB2B(r1.gstin) }
         val tx = r1.invs.sumOf { it.txval() }
         val tax = r1.invs.sumOf { it.tax() }
         val bad = r1.invs.count { Gst.invProblems(it, r1.gstin).isNotEmpty() }
         summary.text = if (r1.invs.isEmpty()) "Abhi koi bill nahi. Upar se scan kijiye."
         else "${r1.invs.size} bill (${Gst.fpName(r1.fp)})  •  B2B $b  •  B2C ${r1.invs.size - b}\n" +
-            "Taxable ${Gst.money(tx)}  •  Tax ${Gst.money(tax)}" + if (bad > 0) "\n⚠️ $bad bill me kuch theek karna hai (tap karke kholiye)" else ""
+            "Taxable ${Gst.money(tx)}  •  Tax ${Gst.money(tax)}" +
+            (if (other.isNotEmpty()) "\nℹ️ ${other.size} bill doosre mahine (${other.map { Gst.fpName(Gst.fpOf(it.idt)) }.distinct().joinToString(", ")}) ke hain — ye bhi ${Gst.fpName(r1.fp)} ke return mein jayenge" else "") +
+            if (bad > 0) "\n⚠️ $bad bill me kuch theek karna hai (tap karke kholiye)" else ""
         adapter.notifyDataSetChanged()
     }
 
@@ -262,16 +306,6 @@ class GstActivity : AppCompatActivity() {
         val index = data?.getIntExtra(InvoiceActivity.EXTRA_INDEX, -1) ?: -1
         if (code == Activity.RESULT_OK && data != null) {
             val v = Gst.Inv.from(JSONObject(data.getStringExtra(InvoiceActivity.EXTRA_INV) ?: "{}"))
-            if (!Gst.gstinOk(r1.gstin) && Gst.gstinOk(v.seller)) {
-                r1.gstin = v.seller
-                gstinEt.setText(v.seller)
-            }
-            val f = Gst.fpOf(v.idt)
-            val ym = { x: String -> x.substring(2) + x.take(2) }
-            if (f.isNotEmpty() && (r1.fp.length != 6 || ym(f) > ym(r1.fp))) {
-                r1.fp = f
-                fpEt.setText(f)
-            }
             if (index >= 0 && index < r1.invs.size) {
                 r1.invs[index] = v
             } else {
@@ -281,6 +315,10 @@ class GstActivity : AppCompatActivity() {
                     toast("Bill ${v.inum} pehle se tha — naye se badal diya")
                 } else r1.invs += v
             }
+            val had = r1.gstin
+            r1.autoGstin()
+            if (r1.gstin != had) gstinEt.setText(r1.gstin)
+            r1.autoFp()
             Gst.save(this, r1)
         }
         if (index < 0) next() else refresh()
@@ -289,6 +327,8 @@ class GstActivity : AppCompatActivity() {
     // ---------------- JSON ----------------
 
     private fun makeJson() {
+        r1.autoGstin()
+        r1.autoFp()
         val errs = Gst.validate(r1)
         if (errs.isNotEmpty()) {
             AlertDialog.Builder(this).setTitle("Pehle ye theek kijiye")
@@ -338,7 +378,7 @@ class GstActivity : AppCompatActivity() {
         AlertDialog.Builder(this).setTitle("Naya mahina shuru karein?")
             .setMessage("Is return ke saare ${r1.invs.size} bill list se hat jayenge. GSTIN yaad rahega. Pehle JSON bana kar save kar lijiye.")
             .setPositiveButton("Haan, saaf karo") { _, _ ->
-                r1.invs.clear(); r1.fp = ""; fpEt.setText(""); Gst.save(this, r1); refresh()
+                r1.invs.clear(); r1.fp = ""; r1.fpManual = false; Gst.save(this, r1); refresh()
             }
             .setNegativeButton("Rehne do", null).show()
     }

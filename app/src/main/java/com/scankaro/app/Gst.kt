@@ -122,20 +122,38 @@ object Gst {
         }
     }
 
-    class R1(var gstin: String = "", var fp: String = "", val invs: MutableList<Inv> = mutableListOf())
+    class R1(
+        var gstin: String = "", var fp: String = "", val invs: MutableList<Inv> = mutableListOf(),
+        /** true = mahina user ne khud chuna, bill ki date se nahi badlega */
+        var fpManual: Boolean = false
+    ) {
+        /** Mahina khud chuna ho to wahi, warna bills me sabse aakhri mahina */
+        fun autoFp() {
+            if (fpManual && fp.length == 6) return
+            fp = invs.map { fpOf(it.idt) }.filter { it.length == 6 }
+                .maxByOrNull { it.substring(2) + it.take(2) } ?: ""
+        }
+
+        /** GSTIN khaali ho to bills me sabse zyada aane wala bechne wala GSTIN */
+        fun autoGstin() {
+            if (gstinOk(gstin)) return
+            invs.map { it.seller.uppercase() }.filter { gstinOk(it) }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.let { gstin = it.key }
+        }
+    }
 
     private fun r1File(c: Context) = File(c.filesDir, "r1_current.json")
 
     fun load(c: Context): R1 = try {
         val o = JSONObject(r1File(c).readText())
         val arr = o.optJSONArray("invs") ?: JSONArray()
-        R1(o.optString("gstin"), o.optString("fp"), MutableList(arr.length()) { Inv.from(arr.getJSONObject(it)) })
+        R1(o.optString("gstin"), o.optString("fp"), MutableList(arr.length()) { Inv.from(arr.getJSONObject(it)) }, o.optBoolean("fpManual", false))
     } catch (e: Exception) {
         R1()
     }
 
     fun save(c: Context, r: R1) {
-        val o = JSONObject().put("gstin", r.gstin).put("fp", r.fp)
+        val o = JSONObject().put("gstin", r.gstin).put("fp", r.fp).put("fpManual", r.fpManual)
             .put("invs", JSONArray().apply { r.invs.forEach { put(it.toJson()) } })
         r1File(c).writeText(o.toString())
     }
@@ -482,8 +500,8 @@ object Gst {
     /** Return banane se pehle rokne wali galtiyan */
     fun validate(r: R1): List<String> {
         val e = mutableListOf<String>()
-        if (!gstinOk(r.gstin)) e += "Upar apna GSTIN sahi bhariye"
-        if (!Regex("^(0[1-9]|1[0-2])20\\d{2}$").matches(r.fp)) e += "Return period MMYYYY me bhariye (jaise 122026)"
+        if (!gstinOk(r.gstin)) e += "Bill pe aapka GSTIN nahi mila — upar khud bhar dijiye"
+        if (!Regex("^(0[1-9]|1[0-2])20\\d{2}$").matches(r.fp)) e += "Mahina pata nahi chala — upar \"Mahina\" dabakar chun lijiye"
         if (r.invs.isEmpty()) e += "Ek bhi bill nahi hai"
         val seen = HashSet<String>()
         r.invs.forEach { v ->
