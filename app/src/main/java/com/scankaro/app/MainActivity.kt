@@ -55,7 +55,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private enum class ScanMode { DOC, ID, TEXT, WORD }
-    private enum class ImgMode { PDF, TEXT, WORD }
+    private enum class ImgMode { PDF, APPEND, TEXT, WORD }
 
     private sealed class OcrSource {
         class Images(val uris: List<Uri>) : OcrSource()
@@ -68,6 +68,9 @@ class MainActivity : AppCompatActivity() {
     private var imgMode = ImgMode.PDF
     private var afterImport: ((List<File>) -> Unit)? = null
     private var saveSource: File? = null
+
+    /** Jis PDF mein naye scan/photo jodne hain (CamScanner jaisa "aur page jodo") */
+    private var appendTarget: File? = null
 
     private val io = Executors.newSingleThreadExecutor()
     private val thumbIo = Executors.newFixedThreadPool(2)
@@ -84,11 +87,19 @@ class MainActivity : AppCompatActivity() {
 
     private val scanLauncher =
         registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { res ->
-            if (res.resultCode == Activity.RESULT_OK) onScan(res.data)
+            if (res.resultCode != Activity.RESULT_OK) {
+                appendTarget = null
+                return@registerForActivityResult
+            }
+            onScan(res.data)
         }
     private val imageLauncher =
         registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { uris ->
-            if (uris.isNotEmpty()) onImages(uris)
+            if (uris.isEmpty()) {
+                appendTarget = null
+                return@registerForActivityResult
+            }
+            onImages(uris)
         }
     private val pdfLauncher =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> onPdfsPicked(uris) }
@@ -119,18 +130,27 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER
             background = circle(ACCENT)
             elevation = dp(6).toFloat()
-            setOnClickListener { startScan(ScanMode.DOC) }
+            setOnClickListener { newScan() }
         }
         root.addView(fab, FrameLayout.LayoutParams(dp(64), dp(64), Gravity.BOTTOM or Gravity.END).apply {
             setMargins(0, 0, dp(20), dp(86))
         })
         setContentView(root)
+        savedInstanceState?.let { st ->
+            // Camera khulne par phone app band kar de, tab bhi yaad rahe ki kis PDF mein jodna tha
+            st.getString("scanMode")?.let { m -> runCatching { scanMode = ScanMode.valueOf(m) } }
+            st.getString("imgMode")?.let { m -> runCatching { imgMode = ImgMode.valueOf(m) } }
+            st.getString("appendTarget")?.let { path -> File(path).takeIf { it.exists() }?.let { appendTarget = it } }
+        }
         showTab(savedInstanceState?.getInt("tab") ?: 0)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("tab", tab)
+        outState.putString("scanMode", scanMode.name)
+        outState.putString("imgMode", imgMode.name)
+        appendTarget?.let { outState.putString("appendTarget", it.absolutePath) }
     }
 
     override fun onResume() {
@@ -330,7 +350,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------- Tools ----------------
 
     private fun homeTools() = listOf(
-        Tool("📷", "Smart Scan") { startScan(ScanMode.DOC) },
+        Tool("📷", "Smart Scan") { newScan() },
         Tool("🧰", "PDF Tools") { showTab(2) },
         Tool("🖼️", "Import Images") { pickImages(ImgMode.PDF) },
         Tool("📥", "Import Files") { importPdfs(null) },
@@ -341,7 +361,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun scanTools() = listOf(
-        Tool("📷", "Smart Scan") { startScan(ScanMode.DOC) },
+        Tool("📷", "Smart Scan") { newScan() },
         Tool("🪪", "ID Card") { startScan(ScanMode.ID) },
         Tool("🖼️", "Import Images") { pickImages(ImgMode.PDF) },
         Tool("📥", "Import Files") { importPdfs(null) },
@@ -403,15 +423,21 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Scan / Import ----------------
 
+    /** Nayi PDF ke liye scan (kisi purani mein nahi jodna) */
+    private fun newScan() {
+        appendTarget = null
+        startScan(ScanMode.DOC)
+    }
+
     private fun startScan(mode: ScanMode) {
         scanMode = mode
+        if (mode != ScanMode.DOC) appendTarget = null
         val b = GmsDocumentScannerOptions.Builder()
             .setGalleryImportAllowed(true)
             .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
         when (mode) {
-            ScanMode.DOC -> b.setPageLimit(100).setResultFormats(
-                GmsDocumentScannerOptions.RESULT_FORMAT_JPEG, GmsDocumentScannerOptions.RESULT_FORMAT_PDF
-            )
+            // Sirf photo lo, PDF app khud banata hai (scanner ki apni PDF 100 page pe fail ho jaati thi)
+            ScanMode.DOC -> b.setPageLimit(100).setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
             ScanMode.ID -> {
                 b.setPageLimit(2).setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
                 toast("Pehle card ka aage ka hissa, phir peeche ka hissa scan kijiye")
@@ -432,14 +458,7 @@ class MainActivity : AppCompatActivity() {
         val r = GmsDocumentScanningResult.fromActivityResultIntent(data) ?: return
         val pages = r.pages?.map { it.imageUri } ?: emptyList()
         when (scanMode) {
-            ScanMode.DOC -> {
-                val pdf = r.pdf ?: return
-                work("PDF save ho rahi hai…", {
-                    val out = Store.newDoc(this, "Scan ${Store.stamp()}")
-                    if (!Store.copyUriTo(this, pdf.uri, out)) error("PDF save nahi hui")
-                    out
-                }) { created(it) }
-            }
+            ScanMode.DOC -> addPages(pages, "Scan")
             ScanMode.ID -> if (pages.isNotEmpty()) {
                 work("ID card ki PDF ban rahi hai…", {
                     val out = Store.newDoc(this, "ID Card ${Store.stamp()}")
@@ -450,6 +469,44 @@ class MainActivity : AppCompatActivity() {
             ScanMode.TEXT -> runOcr(OcrSource.Images(pages), false)
             ScanMode.WORD -> runOcr(OcrSource.Images(pages), true)
         }
+    }
+
+    /**
+     * Photos ko PDF mein badalta hai. Agar appendTarget set hai to usi PDF ke aakhir mein jodta hai,
+     * warna nayi PDF banata hai. Phir pochta hai: aur scan karein, JPG save karein, ya kholein.
+     */
+    private fun addPages(uris: List<Uri>, base: String) {
+        if (uris.isEmpty()) {
+            appendTarget = null
+            return
+        }
+        val target = appendTarget?.takeIf { it.exists() }
+        appendTarget = null
+        work(if (target != null) "Page jod raha hoon…" else "PDF ban rahi hai…", { p ->
+            if (target != null) {
+                target to PdfOps.appendImages(this, uris, target, p)
+            } else {
+                val out = Store.newDoc(this, "$base ${Store.stamp()}")
+                PdfOps.imagesToPdf(this, uris, out, p)
+                out to (Store.pageCount(out).takeIf { it > 0 } ?: uris.size)
+            }
+        }) { (f, total) ->
+            docAdapter?.refresh()
+            afterPages(f, uris.size, total)
+        }
+    }
+
+    private fun afterPages(f: File, added: Int, total: Int) {
+        AlertDialog.Builder(this)
+            .setTitle("✅ $added page jud gaye")
+            .setMessage("\"${f.nameWithoutExtension}\" mein ab kul $total page hain.\n\nAur bill hain to \"Aur scan karo\" dabaiye, naye page isi PDF mein judte jaayenge.")
+            .setPositiveButton("➕ Aur scan karo") { _, _ ->
+                appendTarget = f
+                startScan(ScanMode.DOC)
+            }
+            .setNeutralButton("🖼️ JPG save") { _, _ -> toImages(f) }
+            .setNegativeButton("📖 Kholo") { _, _ -> openViewer(f) }
+            .show()
     }
 
     private fun pickImages(mode: ImgMode) {
@@ -463,11 +520,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun onImages(uris: List<Uri>) {
         when (imgMode) {
-            ImgMode.PDF -> work("PDF ban rahi hai…", { p ->
-                val out = Store.newDoc(this, "Images ${Store.stamp()}")
-                PdfOps.imagesToPdf(this, uris, out, p)
-                out
-            }) { created(it) }
+            ImgMode.PDF -> {
+                appendTarget = null
+                addPages(uris, "Images")
+            }
+            ImgMode.APPEND -> addPages(uris, "Images")
             ImgMode.TEXT -> runOcr(OcrSource.Images(uris), false)
             ImgMode.WORD -> runOcr(OcrSource.Images(uris), true)
         }
@@ -578,7 +635,15 @@ class MainActivity : AppCompatActivity() {
             "🔤  Text nikalo" to { runOcr(OcrSource.Pdf(f), false) },
             "📝  Word banao" to { runOcr(OcrSource.Pdf(f), true) },
             "🧾  GST R1 mein daalo" to { openGst(f) },
-            "🖼️  Photos banao" to { toImages(f) },
+            "➕  Aur pages scan karke jodo" to {
+                appendTarget = f
+                startScan(ScanMode.DOC)
+            },
+            "🖼️  Gallery se photo jodo" to {
+                appendTarget = f
+                pickImages(ImgMode.APPEND)
+            },
+            "🖼️  JPG mein save karo (har page)" to { toImages(f) },
             "🗜️  Compress karo" to { compress(f) },
             "🔄  Rotate karo" to { rotate(f) },
             "✂️  Kuch pages nikalo" to { extract(f) },
