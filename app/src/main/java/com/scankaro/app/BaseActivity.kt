@@ -78,6 +78,10 @@ abstract class BaseActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { uris ->
             if (uris.isNotEmpty()) onImages(uris)
         }
+    private val reviewLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+            if (res.resultCode == Activity.RESULT_OK) onReviewed(res.data)
+        }
     private val pdfLauncher =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> onPdfsPicked(uris) }
     private val savePdfLauncher =
@@ -107,9 +111,8 @@ abstract class BaseActivity : AppCompatActivity() {
             .setGalleryImportAllowed(true)
             .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
         when (mode) {
-            ScanMode.DOC, ScanMode.ADD -> b.setPageLimit(100).setResultFormats(
-                GmsDocumentScannerOptions.RESULT_FORMAT_JPEG, GmsDocumentScannerOptions.RESULT_FORMAT_PDF
-            )
+            // Pages are reviewed (filters, rotation) in the app and the PDF is built by the app
+            ScanMode.DOC, ScanMode.ADD -> b.setPageLimit(100).setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
             ScanMode.ID -> {
                 b.setPageLimit(2).setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
                 toast("Scan the front side first, then the back side")
@@ -128,23 +131,8 @@ abstract class BaseActivity : AppCompatActivity() {
         val r = GmsDocumentScanningResult.fromActivityResultIntent(data) ?: return
         val pages = r.pages?.map { it.imageUri } ?: emptyList()
         when (scanMode) {
-            ScanMode.DOC -> {
-                val pdf = r.pdf ?: return
-                work("Saving document…", {
-                    val out = Store.newDoc(this, "Scan Karo ${Store.stamp()}")
-                    if (!Store.copyUriTo(this, pdf.uri, out)) error("The document could not be saved")
-                    out
-                }) { created(it) }
-            }
-            ScanMode.ADD -> {
-                val pdf = r.pdf ?: return
-                val target = addTarget ?: return
-                work("Adding pages…", {
-                    val tmp = File(cacheDir, "add_scan.pdf")
-                    if (!Store.copyUriTo(this, pdf.uri, tmp)) error("The pages could not be added")
-                    appendTo(target, tmp)
-                }) { n -> onDocsChanged(); toast("$n page(s) added") }
-            }
+            ScanMode.DOC -> review(pages, null)
+            ScanMode.ADD -> review(pages, addTarget)
             ScanMode.ID -> if (pages.isNotEmpty()) {
                 work("Creating ID card…", {
                     val out = Store.newDoc(this, "ID Card ${Store.stamp()}")
@@ -166,30 +154,58 @@ abstract class BaseActivity : AppCompatActivity() {
 
     private fun onImages(uris: List<Uri>) {
         when (imgMode) {
-            ImgMode.PDF -> work("Creating PDF…", { p ->
-                val out = Store.newDoc(this, "Scan Karo ${Store.stamp()}")
-                PdfOps.imagesToPdf(this, uris, out, p)
-                out
-            }) { created(it) }
-            ImgMode.ADD -> {
-                val target = addTarget ?: return
-                work("Adding pages…", { p ->
-                    val tmp = File(cacheDir, "add_images.pdf")
-                    PdfOps.imagesToPdf(this, uris, tmp, p)
-                    appendTo(target, tmp)
-                }) { n -> onDocsChanged(); toast("$n page(s) added") }
-            }
+            ImgMode.PDF -> review(uris, null)
+            ImgMode.ADD -> review(uris, addTarget)
             ImgMode.TEXT -> runOcr(OcrSource.Images(uris), false)
             ImgMode.WORD -> runOcr(OcrSource.Images(uris), true)
         }
     }
 
-    /** Appends the pages of [extra] to [target] in place; returns the number of pages added */
-    private fun appendTo(target: File, extra: File): Int {
-        val added = Store.pageCount(extra).coerceAtLeast(0)
-        replaceInPlace(target) { out -> PdfOps.merge(listOf(target, extra), out) }
-        extra.delete()
-        return added
+    /** Copies the captured images and opens the review screen (filters, rotate, delete) */
+    private fun review(uris: List<Uri>, target: File?) {
+        if (uris.isEmpty()) return
+        val dir = File(cacheDir, "review_in_${System.currentTimeMillis()}").apply { mkdirs() }
+        work("Preparing pages…", {
+            uris.mapIndexedNotNull { i, u ->
+                val f = File(dir, "src_%03d.jpg".format(i + 1))
+                if (Store.copyUriTo(this, u, f)) f.absolutePath else null
+            }
+        }) { paths ->
+            if (paths.isEmpty()) { toast("The images could not be opened"); return@work }
+            reviewLauncher.launch(
+                android.content.Intent(this, ReviewActivity::class.java)
+                    .putStringArrayListExtra(ReviewActivity.EXTRA_IMAGES, ArrayList(paths))
+                    .putExtra(ReviewActivity.EXTRA_TITLE, target?.nameWithoutExtension ?: "Scan Karo ${Store.stamp()}")
+                    .putExtra(ReviewActivity.EXTRA_TARGET, target?.absolutePath)
+            )
+        }
+    }
+
+    private fun onReviewed(data: Intent?) {
+        val paths = data?.getStringArrayListExtra(ReviewActivity.RESULT_IMAGES) ?: return
+        val title = data.getStringExtra(ReviewActivity.RESULT_TITLE) ?: "Scan Karo ${Store.stamp()}"
+        val target = data.getStringExtra(ReviewActivity.EXTRA_TARGET)?.let(::File)?.takeIf { it.exists() }
+        val uris = paths.map { Uri.fromFile(File(it)) }
+        val cleanup = {
+            paths.firstOrNull()?.let { File(it).parentFile?.deleteRecursively() }
+            cacheDir.listFiles { f -> f.name.startsWith("review_in_") }?.forEach { it.deleteRecursively() }
+        }
+        if (target != null) {
+            work("Adding pages…", { p -> PdfOps.appendImages(this, uris, target, p) }) { total ->
+                cleanup()
+                onDocsChanged()
+                toast("${uris.size} page(s) added · $total pages in total")
+            }
+        } else {
+            work("Creating PDF…", { p ->
+                val out = Store.newDoc(this, title)
+                PdfOps.imagesToPdf(this, uris, out, p)
+                out
+            }) { out ->
+                cleanup()
+                created(out, "Saved: ${out.nameWithoutExtension}")
+            }
+        }
     }
 
     /** Runs [op] into a temporary file, then replaces [f] with the result */

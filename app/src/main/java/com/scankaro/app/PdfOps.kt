@@ -51,17 +51,59 @@ object PdfOps {
         }
     }
 
+    /** Keeps PDF data in a cache file instead of memory, so documents with 100+ pages can be built */
+    private fun mem(c: Context): MemoryUsageSetting =
+        MemoryUsageSetting.setupTempFileOnly().setTempDir(c.cacheDir)
+
     fun imagesToPdf(c: Context, uris: List<Uri>, out: File, progress: (String) -> Unit) {
         val q = quality(c)
-        PDDocument().use { doc ->
-            uris.forEachIndexed { i, u ->
-                progress("Adding image ${i + 1} of ${uris.size}…")
-                val bmp = Store.loadBitmap(c, u, q.maxDim) ?: return@forEachIndexed
-                addImagePage(doc, bmp, q.jpeg)
-                bmp.recycle()
+        val tmp = File(out.parentFile, out.name + ".tmp")
+        try {
+            PDDocument(mem(c)).use { doc ->
+                uris.forEachIndexed { i, u ->
+                    progress("Adding page ${i + 1} of ${uris.size}…")
+                    val bmp = Store.loadBitmap(c, u, q.maxDim) ?: return@forEachIndexed
+                    addImagePage(doc, bmp, q.jpeg)
+                    bmp.recycle()
+                }
+                if (doc.numberOfPages == 0) error("None of the images could be opened")
+                progress("Saving ${doc.numberOfPages} page(s)…")
+                doc.save(tmp)
             }
-            if (doc.numberOfPages == 0) error("None of the images could be opened")
-            doc.save(out)
+            if (!tmp.renameTo(out)) error("The document could not be saved")
+        } finally {
+            tmp.delete()
+        }
+    }
+
+    /**
+     * Appends images as new pages at the end of an existing PDF.
+     * The original is replaced only after the new file is complete. Returns the new page count.
+     */
+    fun appendImages(c: Context, uris: List<Uri>, target: File, progress: (String) -> Unit): Int {
+        val q = quality(c)
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        try {
+            val total = PDDocument.load(target, mem(c)).use { doc ->
+                val before = doc.numberOfPages
+                uris.forEachIndexed { i, u ->
+                    progress("Adding page ${i + 1} of ${uris.size}…")
+                    val bmp = Store.loadBitmap(c, u, q.maxDim) ?: return@forEachIndexed
+                    addImagePage(doc, bmp, q.jpeg)
+                    bmp.recycle()
+                }
+                if (doc.numberOfPages == before) error("None of the images could be opened")
+                progress("Saving ${doc.numberOfPages} page(s)…")
+                doc.save(tmp)
+                doc.numberOfPages
+            }
+            if (!tmp.renameTo(target)) error("The document could not be saved")
+            target.setLastModified(System.currentTimeMillis())
+            return total
+        } catch (e: InvalidPasswordException) {
+            error("This PDF is password protected. Remove the password first.")
+        } finally {
+            tmp.delete()
         }
     }
 
@@ -93,7 +135,7 @@ object PdfOps {
         val m = PDFMergerUtility()
         files.forEach { m.addSource(it) }
         m.destinationFileName = out.absolutePath
-        m.mergeDocuments(MemoryUsageSetting.setupMainMemoryOnly())
+        m.mergeDocuments(MemoryUsageSetting.setupMixed(32L * 1024 * 1024))
     }
 
     /** "1-3, 5" jaisa text padh kar page index (0 se) deta hai */

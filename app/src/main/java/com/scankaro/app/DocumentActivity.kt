@@ -94,8 +94,8 @@ class DocumentActivity : BaseActivity() {
             clipToPadding = false
             setSelector(android.R.color.transparent)
             adapter = PageAdapter()
-            setOnItemClickListener { _, _, pos, _ -> openPage(pos) }
-            setOnItemLongClickListener { _, _, pos, _ -> pageActions(pos); true }
+            setOnItemClickListener { _, _, pos, _ -> if (pos >= ratios.size) addPages() else openPage(pos) }
+            setOnItemLongClickListener { _, _, pos, _ -> if (pos < ratios.size) pageActions(pos); true }
         }
         body.addView(grid)
         empty = TextView(this).apply {
@@ -326,12 +326,42 @@ class DocumentActivity : BaseActivity() {
     }
 
     private inner class PageAdapter : BaseAdapter() {
-        override fun getCount() = ratios.size
+        /** Pages plus a final "Tap to add pages" tile */
+        override fun getCount() = if (ratios.isEmpty()) 0 else ratios.size + 1
         override fun getItem(position: Int): Any = position
         override fun getItemId(position: Int) = position.toLong()
+        override fun getViewTypeCount() = 2
+        override fun getItemViewType(position: Int) = if (position >= ratios.size) 1 else 0
+
+        private fun addTile(parent: ViewGroup?): View {
+            val colW = ((parent?.width ?: resources.displayMetrics.widthPixels) - dp(14) * 3) / 2
+            val h = (colW * (ratios.lastOrNull() ?: 1.41f)).toInt().coerceIn(dp(120), dp(420))
+            val tile = LinearLayout(this@DocumentActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    setColor(SURFACE)
+                    setStroke(dp(2), Color.parseColor("#66FFFFFF"), dp(8).toFloat(), dp(6).toFloat())
+                    cornerRadius = dp(3).toFloat()
+                }
+                addView(icon(R.drawable.ic_photo_camera, Color.parseColor("#CCFFFFFF"), 44))
+                addView(TextView(this@DocumentActivity).apply {
+                    text = "Tap to add pages"
+                    textSize = 16f
+                    setTextColor(Color.parseColor("#CCFFFFFF"))
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(10), dp(8), 0)
+                })
+            }
+            val wrap = LinearLayout(this@DocumentActivity).apply { orientation = LinearLayout.VERTICAL }
+            wrap.addView(tile, LinearLayout.LayoutParams(MATCH, h))
+            wrap.layoutParams = AbsListView.LayoutParams(MATCH, WRAP)
+            return wrap
+        }
 
         override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-            val cell = (convertView as? LinearLayout) ?: LinearLayout(this@DocumentActivity).apply {
+            if (position >= ratios.size) return addTile(parent)
+            val cell = (convertView as? LinearLayout)?.takeIf { it.childCount == 2 } ?: LinearLayout(this@DocumentActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 val frame = FrameLayout(this@DocumentActivity).apply {
