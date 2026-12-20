@@ -65,9 +65,9 @@ class GstActivity : AppCompatActivity() {
         }
     private val pdfLauncher =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) work("PDF le raha hoon…", {
+            if (uri != null) work("Opening PDF…", {
                 val out = Store.newFile(Store.exportsDir(this), "bill", "pdf")
-                if (!Store.copyUriTo(this, uri, out)) error("PDF nahi khuli")
+                if (!Store.copyUriTo(this, uri, out)) error("The PDF could not be opened")
                 out
             }) { readPdf(it) }
         }
@@ -79,16 +79,16 @@ class GstActivity : AppCompatActivity() {
             if (uri != null && f != null) {
                 try {
                     contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
-                    toast("✅ JSON phone mein save ho gaya")
+                    toast("JSON saved to device")
                 } catch (e: Exception) {
-                    toast("Save nahi hua: ${e.message}")
+                    toast("Unable to save: ${e.message}")
                 }
             }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "GST R1 (GSTR-1 JSON)"
+        title = "GSTR-1"
         r1 = Gst.load(this)
 
         val root = LinearLayout(this).apply {
@@ -96,9 +96,9 @@ class GstActivity : AppCompatActivity() {
             setPadding(dp(14), dp(8), dp(14), dp(8))
         }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        gstinEt = labeled(top, "Apna GSTIN (optional)", r1.gstin, 1.5f, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
-        gstinEt.hint = "Bill se khud aayega"
-        fpEt = labeled(top, "Return ka mahina", "", 1.1f, InputType.TYPE_NULL)
+        gstinEt = labeled(top, "Your GSTIN (auto-detected)", r1.gstin, 1.5f, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS)
+        gstinEt.hint = "Detected from invoices"
+        fpEt = labeled(top, "Return period", "", 1.1f, InputType.TYPE_NULL)
         fpEt.isFocusable = false
         fpEt.isCursorVisible = false
         fpEt.setOnClickListener { chooseMonth() }
@@ -109,19 +109,19 @@ class GstActivity : AppCompatActivity() {
         }
 
         root.addView(TextView(this).apply {
-            text = "Bas sale bill scan kijiye. GSTIN aur mahina bill se khud aayenge. Mahina badalna ho (jaise Aug ka bill Nov ke return mein) to \"Return ka mahina\" dabaiye."
+            text = "Add sales invoices by scanning, choosing photos or PDFs. GSTIN and return period are detected automatically; tap \"Return period\" to change it (for example, to include an August invoice in the November return)."
             textSize = 13f
             alpha = 0.8f
             setPadding(0, dp(6), 0, dp(6))
         })
 
         val src = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        src.addView(btn("📷 Scan") { startScan() }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        src.addView(btn("🖼️ Photo") {
+        src.addView(btn("Scan") { startScan() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        src.addView(btn("Photos") {
             imageLauncher.launch(PickVisualMediaRequest.Builder().setMediaType(ActivityResultContracts.PickVisualMedia.ImageOnly).build())
         }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        src.addView(btn("📄 PDF") { choosePdf() }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        src.addView(btn("✍️ Haath se") { edit(Gst.Inv(seller = r1.gstin, pos = r1.gstin.take(2)), -1, 0) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        src.addView(btn("PDF") { choosePdf() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        src.addView(btn("Manual") { edit(Gst.Inv(seller = r1.gstin, pos = r1.gstin.take(2)), -1, 0) }, LinearLayout.LayoutParams(0, WRAP, 1f))
         root.addView(src)
 
         summary = TextView(this).apply {
@@ -139,30 +139,30 @@ class GstActivity : AppCompatActivity() {
                 val tv = (cv as? TextView) ?: TextView(this@GstActivity).apply { setPadding(dp(4), dp(10), dp(4), dp(10)); textSize = 15f }
                 val v = r1.invs[p]
                 val warn = Gst.invProblems(v, r1.gstin).isNotEmpty()
-                val fix = if (v.calc.isNotBlank()) "🔧 " else ""
-                val who = (if (v.isB2B(r1.gstin)) "🏢 B2B ${v.party.ifBlank { v.buyer }}"
-                    else if (Gst.isB2CL(v, r1.gstin)) "🧍 B2CL (doosra state, 1 lakh+) ${v.party}" else "🧍 B2C ${v.party}") +
-                    (if (v.rcm) "  • RCM" else "") + (if (v.lines.any { it.rt <= 0 }) "  • 0% (Nil)" else "")
-                tv.text = "$fix${if (warn) "⚠️ " else ""}${v.inum.ifBlank { "(bina number)" }}  •  ${v.idt}\n$who\n" +
+                val fix = if (v.calc.isNotBlank()) "[Corrected] " else ""
+                val who = (if (v.isB2B(r1.gstin)) "B2B · ${v.party.ifBlank { v.buyer }}"
+                    else if (Gst.isB2CL(v, r1.gstin)) "B2CL · ${v.party.ifBlank { "Inter-state, above ₹1 lakh" }}" else "B2C${if (v.party.isNotBlank()) " · " + v.party else ""}") +
+                    (if (v.rcm) "  • RCM" else "") + (if (v.lines.any { it.rt <= 0 }) "  • Nil rated" else "")
+                tv.text = "$fix${if (warn) "[Review] " else ""}${v.inum.ifBlank { "(no number)" }}  •  ${v.idt}\n$who\n" +
                     "Taxable ${Gst.money(v.txval())}  •  Tax ${Gst.money(v.tax())}" +
-                    (if (v.other != 0.0) "\n➕ ${v.otherLabel.ifBlank { "freight / extra" }} ${Gst.money(v.other)} (taxable ke bahar)" else "")
+                    (if (v.other != 0.0) "\nOther charges (${v.otherLabel.ifBlank { "freight" }}): ${Gst.money(v.other)}" else "")
                 return tv
             }
         }
         list.adapter = adapter
         list.setOnItemClickListener { _, _, p, _ -> edit(r1.invs[p], p, 0) }
         list.setOnItemLongClickListener { _, _, p, _ ->
-            AlertDialog.Builder(this).setTitle("Bill ${r1.invs[p].inum} hatayein?")
-                .setPositiveButton("Hatao") { _, _ -> r1.invs.removeAt(p); r1.autoFp(); Gst.save(this, r1); refresh() }
+            AlertDialog.Builder(this).setTitle("Remove invoice ${r1.invs[p].inum}?")
+                .setPositiveButton("Remove") { _, _ -> r1.invs.removeAt(p); r1.autoFp(); Gst.save(this, r1); refresh() }
                 .setNegativeButton("Cancel", null).show()
             true
         }
         root.addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
 
         val bottom = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        bottom.addView(btn("👥 Client") { chooseClient() }, LinearLayout.LayoutParams(0, WRAP, 0.9f))
-        bottom.addView(btn("🗑️ Naya mahina") { clearAll() }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        bottom.addView(btn("🧾 R1 JSON banao") { makeJson() }, LinearLayout.LayoutParams(0, WRAP, 1.4f))
+        bottom.addView(btn("Clients") { chooseClient() }, LinearLayout.LayoutParams(0, WRAP, 0.9f))
+        bottom.addView(btn("New period") { clearAll() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottom.addView(btn("Generate JSON") { makeJson() }, LinearLayout.LayoutParams(0, WRAP, 1.4f))
         root.addView(bottom)
         setContentView(root)
         refresh()
@@ -185,11 +185,11 @@ class GstActivity : AppCompatActivity() {
         fpEt.setText(
             when {
                 r1.fp.length != 6 -> ""
-                r1.fpManual -> Gst.fpName(r1.fp) + " ✏️"
-                else -> Gst.fpName(r1.fp) + " (bill se)"
+                r1.fpManual -> Gst.fpName(r1.fp) + " (manual)"
+                else -> Gst.fpName(r1.fp) + " (auto)"
             }
         )
-        fpEt.hint = "Bill se khud aayega"
+        fpEt.hint = "Detected from invoices"
     }
 
     private fun chooseMonth() {
@@ -200,8 +200,8 @@ class GstActivity : AppCompatActivity() {
             cal.add(java.util.Calendar.MONTH, -1)
             m.toString().padStart(2, '0') + y
         }
-        val labels = arrayOf("🔄  Bill ki date se apne aap") + months.map { Gst.fpName(it) }
-        AlertDialog.Builder(this).setTitle("Ye bill kis mahine ke return mein jayenge?")
+        val labels = arrayOf("Automatic (from invoice dates)") + months.map { Gst.fpName(it) }
+        AlertDialog.Builder(this).setTitle("Select return period")
             .setItems(labels) { _, w ->
                 if (w == 0) {
                     r1.fpManual = false
@@ -216,18 +216,18 @@ class GstActivity : AppCompatActivity() {
     }
 
     private fun refresh() {
-        title = "GST R1 • " + r1.gstin.ifBlank { "naya client" }
+        title = "GSTR-1 · " + r1.gstin.ifBlank { "New client" }
         showMonth()
         val other = r1.invs.filter { r1.fp.length == 6 && Gst.fpOf(it.idt).isNotEmpty() && Gst.fpOf(it.idt) != r1.fp }
         val b = r1.invs.count { it.isB2B(r1.gstin) }
         val tx = r1.invs.sumOf { it.txval() }
         val tax = r1.invs.sumOf { it.tax() }
         val bad = r1.invs.count { Gst.invProblems(it, r1.gstin).isNotEmpty() }
-        summary.text = if (r1.invs.isEmpty()) "Abhi koi bill nahi. Upar se scan kijiye."
-        else "${r1.invs.size} bill (${Gst.fpName(r1.fp)})  •  B2B $b  •  B2C ${r1.invs.size - b}\n" +
+        summary.text = if (r1.invs.isEmpty()) "No invoices yet. Add invoices using the buttons above."
+        else "${r1.invs.size} invoice(s) · ${Gst.fpName(r1.fp)}  •  B2B $b  •  B2C ${r1.invs.size - b}\n" +
             "Taxable ${Gst.money(tx)}  •  Tax ${Gst.money(tax)}" +
-            (if (other.isNotEmpty()) "\nℹ️ ${other.size} bill doosre mahine (${other.map { Gst.fpName(Gst.fpOf(it.idt)) }.distinct().joinToString(", ")}) ke hain — ye bhi ${Gst.fpName(r1.fp)} ke return mein jayenge" else "") +
-            if (bad > 0) "\n⚠️ $bad bill me kuch theek karna hai (tap karke kholiye)" else ""
+            (if (other.isNotEmpty()) "\nNote: ${other.size} invoice(s) dated ${other.map { Gst.fpName(Gst.fpOf(it.idt)) }.distinct().joinToString(", ")} will be reported in ${Gst.fpName(r1.fp)}" else "") +
+            if (bad > 0) "\n$bad invoice(s) need review — tap to open" else ""
         adapter.notifyDataSetChanged()
     }
 
@@ -242,13 +242,13 @@ class GstActivity : AppCompatActivity() {
             .build()
         GmsDocumentScanning.getClient(opts).getStartScanIntent(this)
             .addOnSuccessListener { scanLauncher.launch(IntentSenderRequest.Builder(it).build()) }
-            .addOnFailureListener { toast("Scanner shuru nahi hua: ${it.message}") }
+            .addOnFailureListener { toast("Unable to start the scanner: ${it.message}") }
     }
 
     private fun choosePdf() {
         val docs = Store.listDocs(this)
-        val names = arrayOf("📱  Phone se PDF chuno") + docs.map { "📄  " + it.nameWithoutExtension }
-        AlertDialog.Builder(this).setTitle("Kaunsi PDF?")
+        val names = arrayOf("Browse device…") + docs.map { it.nameWithoutExtension }
+        AlertDialog.Builder(this).setTitle("Select a PDF")
             .setItems(names) { _, w -> if (w == 0) pdfLauncher.launch(arrayOf("application/pdf")) else readPdf(docs[w - 1]) }
             .show()
     }
@@ -278,7 +278,7 @@ class GstActivity : AppCompatActivity() {
         if (digital.isNotEmpty() && digital.sumOf { it.count { c -> !c.isWhitespace() } } > 80 * digital.size) return digital
         return Store.open(f) { r ->
             (0 until minOf(r.pageCount, 50)).map { i ->
-                p("Page ${i + 1} / ${r.pageCount} padh raha hoon…")
+                p("Reading page ${i + 1} of ${r.pageCount}…")
                 val bmp = Store.renderPage(r, i, 2000)
                 val t = Ocr.rows(Ocr.recognize(bmp)).joinToString("\n")
                 bmp.recycle()
@@ -288,9 +288,9 @@ class GstActivity : AppCompatActivity() {
     }
 
     private fun readImages(uris: List<Uri>) {
-        work("Bill padh raha hoon…", { p ->
+        work("Reading invoices…", { p ->
             val texts = uris.mapIndexed { i, u ->
-                p("Page ${i + 1} / ${uris.size} padh raha hoon…")
+                p("Reading page ${i + 1} of ${uris.size}…")
                 imageText(u)
             }
             Gst.parsePages(texts, r1.gstin)
@@ -301,9 +301,9 @@ class GstActivity : AppCompatActivity() {
 
     /** WhatsApp/share se aayi files: har file alag bill (ya PDF me kai bill) */
     private fun readFiles(files: List<File>) {
-        work("Bill padh raha hoon…", { p ->
+        work("Reading invoices…", { p ->
             files.flatMapIndexed { i, f ->
-                p("File ${i + 1} / ${files.size} padh raha hoon…")
+                p("Reading file ${i + 1} of ${files.size}…")
                 val texts = if (f.extension.equals("pdf", true)) pdfTexts(f, p) else listOf(imageText(Uri.fromFile(f)))
                 Gst.parsePages(texts, r1.gstin)
             }
@@ -315,20 +315,20 @@ class GstActivity : AppCompatActivity() {
      * Sirf jisme kuch kami ho, uski check screen khulti hai.
      */
     private fun queue(invs: List<Gst.Inv>) {
-        if (invs.isEmpty()) { toast("Isme koi bill nahi mila"); return }
+        if (invs.isEmpty()) { toast("No invoices were found"); return }
         r1 = Gst.load(this)
         val own = r1.gstin.uppercase()
         val skipped = mutableListOf<String>()
         val mine = mutableListOf<Gst.Inv>()
         val others = mutableListOf<Gst.Inv>()
         for (v in invs) {
-            val name = v.inum.ifBlank { "(bina number)" }
+            val name = v.inum.ifBlank { "(no number)" }
             when {
                 v.kind.isNotEmpty() ->
-                    skipped += "$name: ${v.kind} hai — sale invoice nahi, isliye nahi joda" +
-                        if (v.kind.contains("note")) " (credit/debit note portal pe CDNR me alag bhariye)" else ""
+                    skipped += "$name: ${v.kind}, not a tax invoice — skipped" +
+                        if (v.kind.contains("note")) " (report credit/debit notes under CDNR)" else ""
                 Gst.gstinOk(own) && v.buyer.equals(own, true) && !v.seller.equals(own, true) ->
-                    skipped += "$name: ye kharid (purchase) bill hai — aap kharidne wale ho, R1 me nahi jaata"
+                    skipped += "$name: purchase invoice (you are the recipient) — not reported in GSTR-1"
                 Gst.gstinOk(own) && Gst.gstinOk(v.seller) && !v.seller.equals(own, true) -> others += v
                 else -> mine += v
             }
@@ -337,20 +337,20 @@ class GstActivity : AppCompatActivity() {
         if (otherSellers.size == 1 && mine.isEmpty()) {
             val g = otherSellers[0]
             AlertDialog.Builder(this)
-                .setTitle("Ye doosre client ka bill hai")
-                .setMessage("Bill $g ka hai, lekin abhi $own ka return khula hai.\n\n$g ke return pe chalein? $own ka data sambhal ke rakha rahega.")
-                .setPositiveButton("Haan, $g pe chalo") { _, _ ->
+                .setTitle("Invoice belongs to another client")
+                .setMessage("This invoice was issued by $g, but the open return is for $own.\n\nSwitch to $g? The return for $own is saved.")
+                .setPositiveButton("Switch to $g") { _, _ ->
                     r1 = Gst.switchTo(this, r1, g)
                     gstinEt.setText(r1.gstin)
                     proceed(others, skipped)
                 }
-                .setNegativeButton("Nahi, chhodo") { _, _ -> proceed(emptyList(), skipped + "${others.size} bill $g ke the — chhod diye") }
+                .setNegativeButton("Skip") { _, _ -> proceed(emptyList(), skipped + "${others.size} invoice(s) of $g skipped") }
                 .setCancelable(false)
                 .show()
             return
         }
         others.groupBy { it.seller.uppercase() }.forEach { (g, l) ->
-            skipped += "${l.size} bill doosre client ($g) ke the — nahi jode. \"👥 Client\" se $g chun kar dobara daaliye"
+            skipped += "${l.size} invoice(s) of another client ($g) skipped — open $g from \"Clients\" and add them again"
         }
         proceed(mine, skipped)
     }
@@ -377,19 +377,19 @@ class GstActivity : AppCompatActivity() {
         }
         if (auto > 0) {
             saveAuto()
-            toast("✅ $auto bill seedhe jud gaye" +
-                (if (replaced > 0) " ($replaced pehle se the, naye se badle)" else "") +
-                (if (needs.isNotEmpty()) "\n${needs.size} bill me kuch kami hai, check kar lijiye" else ""))
+            toast("$auto invoice(s) added" +
+                (if (replaced > 0) " ($replaced updated)" else "") +
+                (if (needs.isNotEmpty()) "\n${needs.size} invoice(s) need review" else ""))
         }
         pending.addAll(needs)
         val msgs = mutableListOf<String>()
-        if (fixed > 0) msgs += "🔧 $fixed bill ki calculation galat thi (tax rate ke hisaab se nahi, ya taxable + tax bill ki kul rakam se mel nahi). " +
-            "Bill value ko sahi maan kar theek kiya hai. Freight / packing / round off wale bill isme nahi gine. Agle screen pe laal sandesh mein pehle aur baad ka hisaab hai."
-        if (skipped.isNotEmpty()) msgs += "⏭️ Ye nahi jode:\n" + skipped.take(15).joinToString("\n") { "• $it" } +
-            if (skipped.size > 15) "\n…aur ${skipped.size - 15}" else ""
+        if (fixed > 0) msgs += "Calculation errors corrected in $fixed invoice(s): tax did not match the rate, or taxable value plus tax did not match the invoice value. " +
+            "Figures have been recalculated from the invoice value. Freight, packing and round-off are recognised separately and are not treated as errors. Each affected invoice shows the original and corrected figures for your review."
+        if (skipped.isNotEmpty()) msgs += "Skipped:\n" + skipped.take(15).joinToString("\n") { "• $it" } +
+            if (skipped.size > 15) "\n…and ${skipped.size - 15} more" else ""
         if (msgs.isNotEmpty()) {
             AlertDialog.Builder(this)
-                .setTitle("Dhyan dein")
+                .setTitle("Please review")
                 .setMessage(msgs.joinToString("\n\n"))
                 .setPositiveButton("OK") { _, _ -> next() }
                 .setCancelable(false)
@@ -435,7 +435,7 @@ class GstActivity : AppCompatActivity() {
             if (index >= 0 && index < r1.invs.size) {
                 r1.invs[index] = v
             } else if (addInv(v)) {
-                toast("Bill ${v.inum} pehle se tha — naye se badal diya")
+                toast("Invoice ${v.inum} already existed and has been updated")
             }
             saveAuto()
         }
@@ -449,8 +449,8 @@ class GstActivity : AppCompatActivity() {
         r1.autoFp()
         val errs = Gst.validate(r1)
         if (errs.isNotEmpty()) {
-            AlertDialog.Builder(this).setTitle("Pehle ye theek kijiye")
-                .setMessage(errs.take(20).joinToString("\n") { "• $it" } + if (errs.size > 20) "\n…aur ${errs.size - 20}" else "")
+            AlertDialog.Builder(this).setTitle("Please resolve the following")
+                .setMessage(errs.take(20).joinToString("\n") { "• $it" } + if (errs.size > 20) "\n…and ${errs.size - 20} more" else "")
                 .setPositiveButton("OK", null).show()
             return
         }
@@ -461,21 +461,21 @@ class GstActivity : AppCompatActivity() {
         val b = r1.invs.count { it.isB2B(r1.gstin) }
         val other = r1.invs.count { Gst.fpOf(it.idt) != r1.fp }
         val warn = r1.invs.flatMap { v -> Gst.invProblems(v, r1.gstin).map { "${v.inum}: $it" } }
-        val msg = "Mahina: ${Gst.fpName(r1.fp)}\n${r1.invs.size} bill  •  B2B $b  •  B2C ${r1.invs.size - b}\n" +
+        val msg = "Return period: ${Gst.fpName(r1.fp)}\n${r1.invs.size} invoice(s)  •  B2B $b  •  B2C ${r1.invs.size - b}\n" +
             "Taxable ${Gst.money(r1.invs.sumOf { it.txval() })}\nTax ${Gst.money(r1.invs.sumOf { it.tax() })}\n\n" +
-            "HSN summary aur Docs Issued bhi bhar diye hain." +
-            (if (other > 0) "\n\n⚠️ $other bill doosre mahine ki date ke hain, unhe bhi isi return mein daala hai." else "") +
-            (if (warn.isNotEmpty()) "\n\nEk baar dekh lijiye:\n" + warn.take(8).joinToString("\n") { "• $it" } else "") +
-            "\n\nUpload se pehle GST portal ke offline tool ya apne GSTR-1 JSON Maker mein khol kar milaa lijiye."
-        AlertDialog.Builder(this).setTitle("🧾 R1 JSON taiyar")
+            "HSN summary and Documents Issued are included." +
+            (if (other > 0) "\n\nNote: $other invoice(s) are dated outside this period and are included in this return." else "") +
+            (if (warn.isNotEmpty()) "\n\nPlease review:\n" + warn.take(8).joinToString("\n") { "• $it" } else "") +
+            "\n\nVerify the file in the GST Offline Tool before uploading it to the portal."
+        AlertDialog.Builder(this).setTitle("GSTR-1 JSON ready")
             .setMessage(msg)
-            .setPositiveButton("Phone mein save") { _, _ -> saveJsonLauncher.launch(f.name) }
-            .setNeutralButton("JSON dekho") { _, _ -> showJson(json) }
+            .setPositiveButton("Save to device") { _, _ -> saveJsonLauncher.launch(f.name) }
+            .setNeutralButton("View JSON") { _, _ -> showJson(json) }
             .setNegativeButton("Share") { _, _ ->
                 val i = Intent(Intent.ACTION_SEND).setType("application/json")
                     .putExtra(Intent.EXTRA_STREAM, Store.uriFor(this, f))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                startActivity(Intent.createChooser(i, "JSON bhejo"))
+                startActivity(Intent.createChooser(i, "Share JSON"))
             }.show()
     }
 
@@ -489,30 +489,30 @@ class GstActivity : AppCompatActivity() {
             setPadding(dp(14), dp(10), dp(14), dp(10))
         }
         AlertDialog.Builder(this).setTitle("JSON").setView(ScrollView(this).apply { addView(tv) })
-            .setPositiveButton("Band karo", null).show()
+            .setPositiveButton("Close", null).show()
     }
 
     private fun chooseClient() {
         Gst.save(this, r1)
         val list = Gst.clients(this)
-        val labels = list.map { (g, n, fp) -> (if (g == r1.gstin) "✅ " else "") + "$g\n     $n bill" + if (fp.isNotEmpty()) " • ${Gst.fpName(fp)}" else "" } +
-            "➕ Naya client (khaali return)"
-        AlertDialog.Builder(this).setTitle("Kis client ka return?")
+        val labels = list.map { (g, n, fp) -> (if (g == r1.gstin) "● " else "") + "$g\n     $n invoice(s)" + if (fp.isNotEmpty()) " • ${Gst.fpName(fp)}" else "" } +
+            "+ New client"
+        AlertDialog.Builder(this).setTitle("Select client")
             .setItems(labels.toTypedArray()) { _, w ->
                 r1 = Gst.switchTo(this, r1, if (w < list.size) list[w].first else "")
                 gstinEt.setText(r1.gstin)
                 refresh()
-                toast(if (r1.gstin.isBlank()) "Naya client — bill daaliye, GSTIN bill se aa jayega" else "Ab ${r1.gstin} ka return khula hai")
+                toast(if (r1.gstin.isBlank()) "New client — add invoices and the GSTIN will be detected" else "Switched to ${r1.gstin}")
             }.show()
     }
 
     private fun clearAll() {
-        AlertDialog.Builder(this).setTitle("Naya mahina shuru karein?")
-            .setMessage("Is return ke saare ${r1.invs.size} bill list se hat jayenge. GSTIN yaad rahega. Pehle JSON bana kar save kar lijiye.")
-            .setPositiveButton("Haan, saaf karo") { _, _ ->
+        AlertDialog.Builder(this).setTitle("Start a new return period?")
+            .setMessage("All ${r1.invs.size} invoice(s) in this return will be cleared. The GSTIN is kept. Generate and save the JSON first.")
+            .setPositiveButton("Clear") { _, _ ->
                 r1.invs.clear(); r1.fp = ""; r1.fpManual = false; Gst.save(this, r1); refresh()
             }
-            .setNegativeButton("Rehne do", null).show()
+            .setNegativeButton("Cancel", null).show()
     }
 
     // ---------------- helpers ----------------
@@ -533,7 +533,7 @@ class GstActivity : AppCompatActivity() {
                 if (isDestroyed) return@runOnUiThread
                 dlg.dismiss()
                 r.onSuccess(done).onFailure { e ->
-                    toast(if (e is SecurityException) "PDF password se locked hai" else e.message ?: "Kuch gadbad ho gayi")
+                    toast(if (e is SecurityException) "This PDF is password protected" else e.message ?: "Something went wrong")
                 }
             }
         }

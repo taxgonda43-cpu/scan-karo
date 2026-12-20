@@ -72,7 +72,7 @@ class InvoiceActivity : AppCompatActivity() {
         index = intent.getIntExtra(EXTRA_INDEX, -1)
         own = intent.getStringExtra(EXTRA_OWN) ?: ""
         val left = intent.getIntExtra(EXTRA_LEFT, 0)
-        title = if (index >= 0) "Bill badlo" else "Bill check karo" + if (left > 0) " (aur $left baaki)" else ""
+        title = if (index >= 0) "Edit invoice" else "Review invoice" + if (left > 0) " ($left more)" else ""
 
         val form = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -88,34 +88,34 @@ class InvoiceActivity : AppCompatActivity() {
         showCalc()
         if (inv.notes.isNotBlank()) {
             form.addView(TextView(this).apply {
-                text = "⚠️ " + inv.notes + "\nNeeche bhar dijiye."
+                text = "Missing details: " + inv.notes + ". Please complete them below."
                 setTextColor(Color.parseColor("#F0C050"))
                 setPadding(0, 0, 0, dp(8))
             })
         } else if (index < 0) {
             form.addView(TextView(this).apply {
-                text = "Ye sab bill se padha hai. Ek baar milaa lijiye."
+                text = "Details read from the invoice. Please verify before saving."
                 setPadding(0, 0, 0, dp(8))
             })
         }
 
         kind = TextView(this).apply { setTypeface(null, Typeface.BOLD); setPadding(0, dp(4), 0, dp(4)) }
         form.addView(kind)
-        seller = field(form, "Bechne wale ka GSTIN (aapka)", inv.seller, caps = true)
-        buyer = field(form, "Party ka GSTIN (khaali = B2C, bina GST wala grahak)", inv.buyer, caps = true)
-        party = field(form, "Party ka naam (sirf aapke liye, JSON me nahi jata)", inv.party)
-        inum = field(form, "Invoice no.", inv.inum)
-        idt = field(form, "Date (dd-mm-yyyy)", inv.idt)
-        pos = field(form, "Place of supply — state code (UP = 09)", inv.pos, number = true)
+        seller = field(form, "Supplier GSTIN (yours)", inv.seller, caps = true)
+        buyer = field(form, "Recipient GSTIN (leave blank for unregistered / B2C)", inv.buyer, caps = true)
+        party = field(form, "Recipient name (for your reference only)", inv.party)
+        inum = field(form, "Invoice number", inv.inum)
+        idt = field(form, "Invoice date (dd-mm-yyyy)", inv.idt)
+        pos = field(form, "Place of supply — state code (e.g. 09 for Uttar Pradesh)", inv.pos, number = true)
         posName = TextView(this).apply { setPadding(dp(4), 0, 0, dp(6)); textSize = 13f }
         form.addView(posName)
-        value = field(form, "Bill ki kul rakam (tax mila ke)", fmt(inv.value), decimal = true)
-        rcmCb = android.widget.CheckBox(this).apply { text = "Reverse charge (RCM) lagta hai"; isChecked = inv.rcm }
+        value = field(form, "Invoice value (including tax)", fmt(inv.value), decimal = true)
+        rcmCb = android.widget.CheckBox(this).apply { text = "Supply attracts reverse charge"; isChecked = inv.rcm }
         form.addView(rcmCb)
         otherLabel = inv.otherLabel
         otherEt = field(
-            form, "Freight / packing / round off — taxable ke bahar" +
-                (if (inv.otherLabel.isNotBlank()) " (${inv.otherLabel})" else "") + " · discount ho to minus me", fmt(inv.other), decimal = true
+            form, "Other charges outside taxable value (freight, packing, round-off)" +
+                (if (inv.otherLabel.isNotBlank()) " (${inv.otherLabel})" else "") + " · enter discounts as negative", fmt(inv.other), decimal = true
         )
         otherEt.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
 
@@ -123,7 +123,7 @@ class InvoiceActivity : AppCompatActivity() {
         pos.doAfterTextChanged { refreshKind() }
 
         form.addView(TextView(this).apply {
-            text = "Items (rate-wise)"
+            text = "Line items"
             textSize = 18f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, dp(16), 0, dp(4))
@@ -133,19 +133,19 @@ class InvoiceActivity : AppCompatActivity() {
         (if (inv.lines.isEmpty()) listOf(Gst.Line()) else inv.lines).forEach(::addLine)
 
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        row.addView(button("+ Item jodo") { addLine(Gst.Line(rt = selectedRate(lineViews.lastOrNull()))) }, LinearLayout.LayoutParams(0, WRAP, 1f))
-        row.addView(button("Tax rate se bharo") { autoTax() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(button("+ Add item") { addLine(Gst.Line(rt = selectedRate(lineViews.lastOrNull()))) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        row.addView(button("Calculate tax") { autoTax() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         form.addView(row)
-        form.addView(button("🔧 Bill value se hisaab sahi karo") { fixFromValue() })
+        form.addView(button("Recalculate from invoice value") { fixFromValue() })
 
         val scroll = ScrollView(this).apply { addView(form) }
         val bottom = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
-        bottom.addView(button(if (index >= 0) "Cancel" else "Ye bill chhodo") { setResult(Activity.RESULT_CANCELED); finish() },
+        bottom.addView(button(if (index >= 0) "Cancel" else "Skip invoice") { setResult(Activity.RESULT_CANCELED); finish() },
             LinearLayout.LayoutParams(0, WRAP, 1f))
-        bottom.addView(button("✅ Save") { save() }, LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottom.addView(button("Save") { save() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(scroll, LinearLayout.LayoutParams(MATCH, 0, 1f))
         root.addView(bottom)
@@ -155,14 +155,14 @@ class InvoiceActivity : AppCompatActivity() {
 
     private fun showCalc() {
         calcView.visibility = if (calcNote.isBlank()) View.GONE else View.VISIBLE
-        calcView.text = "⚠️ This bill has wrong calculation\n$calcNote"
+        calcView.text = "This invoice has a calculation error\n$calcNote"
     }
 
     /** Bill ki kul rakam ko sahi maan kar taxable aur tax dobara nikalna */
     private fun fixFromValue() {
         val v = collect()
         if (d(value) <= 0) {
-            AlertDialog.Builder(this).setMessage("Pehle \"Bill ki kul rakam\" bhariye.").setPositiveButton("OK", null).show()
+            AlertDialog.Builder(this).setMessage("Please enter the invoice value first.").setPositiveButton("OK", null).show()
             return
         }
         val before = v.other
@@ -171,8 +171,8 @@ class InvoiceActivity : AppCompatActivity() {
             val msg = if (v.other != before) {
                 otherEt.setText(fmt(v.other))
                 otherLabel = v.otherLabel
-                "✅ Taxable aur tax aapas me sahi hain.\n\nBill value me ${Gst.money(v.other - before)} ka farq hai — ise freight / extra charge (taxable ke bahar) maan liya. Discount ho to minus me likhiye."
-            } else "✅ Hisaab sahi hai — taxable, tax aur bill value mel kha rahe hain."
+                "Taxable value and tax are consistent.\n\nThe invoice value differs by ${Gst.money(v.other - before)}. This has been recorded as other charges (freight etc.) outside the taxable value. Enter a negative amount for a discount."
+            } else "The calculation is correct — taxable value, tax and invoice value agree."
             AlertDialog.Builder(this).setMessage(msg).setPositiveButton("OK", null).show()
             return
         }
@@ -187,12 +187,12 @@ class InvoiceActivity : AppCompatActivity() {
     private fun refreshKind() {
         val b = buyer.text.toString().trim().uppercase()
         val p = pos.text.toString().trim()
-        posName.text = Gst.STATES[p]?.let { "📍 $it" + if (own.isNotEmpty()) (if (p == own.take(2)) " — apna state (CGST + SGST)" else " — doosra state (IGST)") else "" }
-            ?: "⚠️ State code galat hai"
+        posName.text = Gst.STATES[p]?.let { "$it" + if (own.isNotEmpty()) (if (p == own.take(2)) " — intra-state (CGST + SGST)" else " — inter-state (IGST)") else "" }
+            ?: "Invalid state code"
         kind.text = when {
-            b.isEmpty() -> "🧍 B2C bill (B2CS me jayega)"
-            Gst.gstinOk(b) -> "🏢 B2B bill (party GSTIN ke saath)"
-            else -> "⚠️ Party GSTIN sahi nahi lag raha"
+            b.isEmpty() -> "B2C invoice (unregistered recipient)"
+            Gst.gstinOk(b) -> "B2B invoice (registered recipient)"
+            else -> "Recipient GSTIN appears to be invalid"
         }
     }
 
@@ -209,14 +209,14 @@ class InvoiceActivity : AppCompatActivity() {
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         head.addView(TextView(this).apply { text = "Item"; setTypeface(null, Typeface.BOLD) }, LinearLayout.LayoutParams(0, WRAP, 1f))
         head.addView(Button(this).apply {
-            text = "Hatao"
+            text = "Remove"
             isAllCaps = false
             setOnClickListener {
                 if (lineViews.size > 1) { linesBox.removeView(card); lineViews.remove(lv) }
             }
         })
         card.addView(head)
-        lv.desc = field(card, "Item ka naam", l.desc)
+        lv.desc = field(card, "Description", l.desc)
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         lv.hsn = field(r1, "HSN / SAC", l.hsn, number = true, weight = true)
         lv.qty = field(r1, "Qty", fmt(l.qty), decimal = true, weight = true)
@@ -225,7 +225,7 @@ class InvoiceActivity : AppCompatActivity() {
         lv.uqc = spinner(r2, "Unit", Gst.UQC, Gst.UQC.indexOf(Gst.normUqc(l.uqc)).coerceAtLeast(0))
         lv.rt = spinner(r2, "GST %", Gst.RATES.map { fmt(it) + "%" }, Gst.RATES.indexOfFirst { it == Gst.nearRate(l.rt) }.coerceAtLeast(0))
         card.addView(r2)
-        lv.tx = field(card, "Taxable rakam", fmt(l.txval), decimal = true)
+        lv.tx = field(card, "Taxable value", fmt(l.txval), decimal = true)
         val r3 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         lv.cg = field(r3, "CGST", fmt(l.camt), decimal = true, weight = true)
         lv.sg = field(r3, "SGST", fmt(l.samt), decimal = true, weight = true)
@@ -270,7 +270,7 @@ class InvoiceActivity : AppCompatActivity() {
         value = d(value),
         other = d(otherEt),
         rcm = rcmCb.isChecked,
-        otherLabel = if (d(otherEt) != 0.0) otherLabel.ifBlank { "freight / extra" } else "",
+        otherLabel = if (d(otherEt) != 0.0) otherLabel.ifBlank { "Other charges" } else "",
         lines = lineViews.map { lv ->
             Gst.Line(
                 hsn = lv.hsn.text.toString().replace(Regex("\\D"), ""),
@@ -290,10 +290,10 @@ class InvoiceActivity : AppCompatActivity() {
             finishWith(v)
         } else {
             AlertDialog.Builder(this)
-                .setTitle("Ye dekh lijiye")
+                .setTitle("Please review")
                 .setMessage(probs.joinToString("\n") { "• $it" })
-                .setPositiveButton("Theek karta hoon", null)
-                .setNegativeButton("Aise hi save karo") { _, _ -> finishWith(v) }
+                .setPositiveButton("Edit", null)
+                .setNegativeButton("Save anyway") { _, _ -> finishWith(v) }
                 .show()
         }
     }

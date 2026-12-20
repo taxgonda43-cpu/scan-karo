@@ -55,12 +55,12 @@ object PdfOps {
         val q = quality(c)
         PDDocument().use { doc ->
             uris.forEachIndexed { i, u ->
-                progress("Photo ${i + 1} / ${uris.size} jod raha hoon…")
+                progress("Adding image ${i + 1} of ${uris.size}…")
                 val bmp = Store.loadBitmap(c, u, q.maxDim) ?: return@forEachIndexed
                 addImagePage(doc, bmp, q.jpeg)
                 bmp.recycle()
             }
-            if (doc.numberOfPages == 0) error("Koi photo nahi khuli")
+            if (doc.numberOfPages == 0) error("None of the images could be opened")
             doc.save(out)
         }
     }
@@ -100,14 +100,14 @@ object PdfOps {
     fun parsePages(spec: String, total: Int): List<Int> {
         val set = LinkedHashSet<Int>()
         spec.split(',').map { it.trim() }.filter { it.isNotEmpty() }.forEach { part ->
-            val ab = part.split('-').map { it.trim().toIntOrNull() ?: error("'$part' samajh nahi aaya") }
-            if (ab.size > 2) error("'$part' samajh nahi aaya")
+            val ab = part.split('-').map { it.trim().toIntOrNull() ?: error("'$part' is not a valid page range") }
+            if (ab.size > 2) error("'$part' is not a valid page range")
             val a = ab[0]
             val b = ab.last()
-            if (a < 1 || b > total || a > b) error("Page '$part' galat hai. Is PDF mein $total page hain.")
+            if (a < 1 || b > total || a > b) error("Page '$part' is out of range. This PDF has $total pages.")
             for (p in a..b) set += p - 1
         }
-        if (set.isEmpty()) error("Koi page number nahi likha")
+        if (set.isEmpty()) error("Please enter page numbers")
         return set.toList()
     }
 
@@ -124,7 +124,7 @@ object PdfOps {
     fun removePages(src: File, spec: String, out: File) {
         PDDocument.load(src).use { d ->
             val pages = parsePages(spec, d.numberOfPages)
-            if (pages.size >= d.numberOfPages) error("Saare page nahi hata sakte, kam se kam ek bachna chahiye")
+            if (pages.size >= d.numberOfPages) error("All pages cannot be deleted; at least one must remain")
             pages.sortedDescending().forEach { d.removePage(it) }
             d.save(out)
         }
@@ -137,9 +137,20 @@ object PdfOps {
         }
     }
 
+    /** Rotates only the given pages (0-based) */
+    fun rotatePages(src: File, pages: List<Int>, degrees: Int, out: File) {
+        PDDocument.load(src).use { d ->
+            for (i in pages) if (i in 0 until d.numberOfPages) {
+                val p = d.getPage(i)
+                p.rotation = (p.rotation + degrees) % 360
+            }
+            d.save(out)
+        }
+    }
+
     fun lock(src: File, password: String, out: File) {
         PDDocument.load(src).use { d ->
-            if (d.isEncrypted) error("Is PDF pe pehle se password laga hai")
+            if (d.isEncrypted) error("This PDF is already password protected")
             val policy = StandardProtectionPolicy(password, password, AccessPermission())
             policy.encryptionKeyLength = 128
             d.protect(policy)
@@ -151,7 +162,7 @@ object PdfOps {
         val d = try {
             PDDocument.load(src, password)
         } catch (e: InvalidPasswordException) {
-            error("Password galat hai")
+            error("Incorrect password")
         }
         d.use {
             it.isAllSecurityToBeRemoved = true
@@ -164,7 +175,7 @@ object PdfOps {
         PDDocument().use { doc ->
             Store.open(src) { r ->
                 for (i in 0 until r.pageCount) {
-                    progress("Page ${i + 1} / ${r.pageCount} chhota kar raha hoon…")
+                    progress("Compressing page ${i + 1} of ${r.pageCount}…")
                     val p = r.openPage(i)
                     val wPt = p.width.toFloat()
                     val hPt = p.height.toFloat()
@@ -186,9 +197,9 @@ object PdfOps {
         val unit = try {
             font.getStringWidth(text) / 1000f
         } catch (e: Exception) {
-            error("Watermark mein abhi sirf English letters aur numbers chalte hain")
+            error("Watermark text supports English letters and numbers only")
         }
-        if (unit <= 0f) error("Watermark ka text khaali hai")
+        if (unit <= 0f) error("Please enter watermark text")
         PDDocument.load(src).use { d ->
             for (page in d.pages) {
                 val box = page.mediaBox
@@ -219,7 +230,7 @@ object PdfOps {
         outDir.mkdirs()
         return Store.open(src) { r ->
             (0 until r.pageCount).map { i ->
-                progress("Page ${i + 1} / ${r.pageCount} ki photo bana raha hoon…")
+                progress("Exporting page ${i + 1} of ${r.pageCount}…")
                 val bmp = Store.renderPage(r, i, 1600)
                 val f = File(outDir, "${Store.cleanName(src.nameWithoutExtension)} page ${i + 1}.jpg")
                 f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }

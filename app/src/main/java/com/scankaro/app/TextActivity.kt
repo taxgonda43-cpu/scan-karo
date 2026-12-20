@@ -40,7 +40,7 @@ class TextActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         val file = intent.getStringExtra(EXTRA_FILE)?.let(::File)
         baseName = file?.nameWithoutExtension ?: "Text"
-        title = "Text: $baseName"
+        title = baseName
 
         val pad = dp(12)
         val root = LinearLayout(this).apply {
@@ -48,7 +48,7 @@ class TextActivity : AppCompatActivity() {
             setPadding(pad, pad, pad, pad)
         }
         root.addView(TextView(this).apply {
-            text = "Text taiyar hai. Galti ho to yahin theek kar sakte hain."
+            text = "Recognised text — you can edit it here."
             setPadding(0, 0, 0, dp(6))
         })
         editor = EditText(this).apply {
@@ -77,12 +77,12 @@ class TextActivity : AppCompatActivity() {
     private fun copyText() {
         val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
         cm.setPrimaryClip(ClipData.newPlainText("Scan Karo", editor.text.toString()))
-        toast("Copy ho gaya")
+        toast("Copied to clipboard")
     }
 
     private fun shareText() {
         val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, editor.text.toString())
-        startActivity(Intent.createChooser(i, "Text bhejo"))
+        startActivity(Intent.createChooser(i, "Share text"))
     }
 
     private fun makeWord() {
@@ -90,15 +90,15 @@ class TextActivity : AppCompatActivity() {
         try {
             Ocr.writeDocx(listOf(editor.text.toString().split('\n')), out)
         } catch (e: Exception) {
-            toast("Word file nahi bani: ${e.message}")
+            toast("Unable to create Word document: ${e.message}")
             return
         }
         pending = out
         AlertDialog.Builder(this)
-            .setTitle("📝 Word file taiyar hai")
+            .setTitle("Word document ready")
             .setMessage(out.name)
-            .setPositiveButton("Kholo") { _, _ -> open(out) }
-            .setNeutralButton("Phone mein save") { _, _ -> saveDocx.launch(out.name) }
+            .setPositiveButton("Open") { _, _ -> open(out) }
+            .setNeutralButton("Save to device") { _, _ -> saveDocx.launch(out.name) }
             .setNegativeButton("Share") { _, _ -> share(out) }
             .show()
     }
@@ -110,7 +110,7 @@ class TextActivity : AppCompatActivity() {
         try {
             startActivity(i)
         } catch (e: Exception) {
-            toast("Word file kholne wala app nahi mila. Share karke kholiye.")
+            toast("No app found to open Word documents. Use Share instead.")
         }
     }
 
@@ -119,15 +119,15 @@ class TextActivity : AppCompatActivity() {
             .setType(Store.mimeOf(f))
             .putExtra(Intent.EXTRA_STREAM, Store.uriFor(this, f))
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        startActivity(Intent.createChooser(i, "Bhejo"))
+        startActivity(Intent.createChooser(i, "Share"))
     }
 
     private fun writeTo(uri: Uri, bytes: ByteArray) {
         try {
             contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
-            toast("✅ Phone mein save ho gaya")
+            toast("Saved to device")
         } catch (e: Exception) {
-            toast("Save nahi hua: ${e.message}")
+            toast("Unable to save: ${e.message}")
         }
     }
 

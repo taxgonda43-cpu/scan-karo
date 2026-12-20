@@ -26,6 +26,7 @@ class ViewerActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_PATH = "path"
+        const val EXTRA_PAGE = "page"
     }
 
     private lateinit var file: File
@@ -57,7 +58,7 @@ class ViewerActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             Toast.makeText(
-                this, "Ye PDF yahan nahi khul rahi (shayad password laga hai). Dusre app mein khol rahe hain.",
+                this, "This PDF cannot be displayed here (it may be password protected). Opening in another app.",
                 Toast.LENGTH_LONG
             ).show()
             openExternal()
@@ -65,7 +66,7 @@ class ViewerActivity : AppCompatActivity() {
             return
         }
 
-        supportActionBar?.subtitle = "${ratios.size} page  •  ${Store.sizeText(file.length())}"
+        supportActionBar?.subtitle = "${ratios.size} page(s) · ${Store.sizeText(file.length())}"
         val width = minOf(resources.displayMetrics.widthPixels, 1400)
         val list = ListView(this).apply {
             setBackgroundColor(Color.parseColor("#2B2B2B"))
@@ -101,11 +102,12 @@ class ViewerActivity : AppCompatActivity() {
             }
         }
         setContentView(list)
+        list.setSelection(intent.getIntExtra(EXTRA_PAGE, 0).coerceIn(0, (ratios.size - 1).coerceAtLeast(0)))
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(0, 1, 0, "Share").setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        menu.add(0, 2, 1, "Dusre app mein kholo")
+        menu.add(0, 2, 1, "Open with…")
         return true
     }
 
@@ -116,7 +118,7 @@ class ViewerActivity : AppCompatActivity() {
                     .setType("application/pdf")
                     .putExtra(Intent.EXTRA_STREAM, Store.uriFor(this, file))
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                startActivity(Intent.createChooser(i, "PDF bhejo"))
+                startActivity(Intent.createChooser(i, "Share"))
             }
             2 -> openExternal()
             else -> return super.onOptionsItemSelected(item)
@@ -131,7 +133,7 @@ class ViewerActivity : AppCompatActivity() {
         try {
             startActivity(i)
         } catch (e: Exception) {
-            Toast.makeText(this, "PDF kholne wala koi app nahi mila", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "No app found to open PDF files", Toast.LENGTH_LONG).show()
         }
     }
 

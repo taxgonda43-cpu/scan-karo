@@ -422,11 +422,11 @@ object Gst {
         } ?: (inv.buyer.ifEmpty { inv.seller }).take(2)
         inv.value = r2(tot ?: 0.0)
 
-        if (inv.seller.isEmpty()) notes += "Bechne wale ka GSTIN nahi mila"
-        if (inv.inum.isEmpty()) notes += "Invoice no. nahi mila"
-        if (!dateOk(inv.idt)) notes += "Date nahi mili"
-        if (txv == 0.0) notes += "Taxable rakam nahi mili"
-        if (inv.lines.any { !Regex("^\\d{4,8}$").matches(it.hsn) }) notes += "HSN nahi mila"
+        if (inv.seller.isEmpty()) notes += "Seller GSTIN not found"
+        if (inv.inum.isEmpty()) notes += "Invoice number not found"
+        if (!dateOk(inv.idt)) notes += "Invoice date not found"
+        if (txv == 0.0) notes += "Taxable value not found"
+        if (inv.lines.any { !Regex("^\\d{4,8}$").matches(it.hsn) }) notes += "HSN/SAC code not found"
         inv.notes = notes.joinToString(" • ")
         return inv
     }
@@ -454,31 +454,31 @@ object Gst {
 
     fun invProblems(v: Inv, own: String): List<String> {
         val p = mutableListOf<String>()
-        if (v.inum.isBlank()) p += "Invoice no. khaali hai"
-        if (v.inum.length > 16) p += "Invoice no. 16 akshar se lamba hai"
-        if (v.inum.isNotBlank() && !Regex("^[A-Za-z0-9/-]+$").matches(v.inum)) p += "Invoice no. me sirf A-Z, 0-9, / aur - chalte hain (space ya . nahi)"
-        if (!dateOk(v.idt)) p += "Date dd-mm-yyyy me chahiye"
-        if (!STATES.containsKey(v.pos)) p += "POS (state code) galat hai"
-        if (v.buyer.isNotBlank() && !gstinOk(v.buyer)) p += "Party GSTIN galat hai (khaali chhodein to B2C maana jayega)"
-        if (own.isNotEmpty() && v.seller.isNotBlank() && !v.seller.equals(own, true)) p += "Bill aapke GSTIN ka nahi lagta (${v.seller})"
-        if (v.lines.isEmpty()) p += "Koi item nahi hai"
+        if (v.inum.isBlank()) p += "Invoice number is missing"
+        if (v.inum.length > 16) p += "Invoice number exceeds 16 characters"
+        if (v.inum.isNotBlank() && !Regex("^[A-Za-z0-9/-]+$").matches(v.inum)) p += "Invoice number may contain only letters, digits, / and - (no spaces or dots)"
+        if (!dateOk(v.idt)) p += "Invoice date must be in dd-mm-yyyy format"
+        if (!STATES.containsKey(v.pos)) p += "Place of supply (state code) is invalid"
+        if (v.buyer.isNotBlank() && !gstinOk(v.buyer)) p += "Recipient GSTIN is invalid (leave blank for B2C)"
+        if (own.isNotEmpty() && v.seller.isNotBlank() && !v.seller.equals(own, true)) p += "Invoice does not appear to belong to your GSTIN (${v.seller})"
+        if (v.lines.isEmpty()) p += "No line items"
         val intra = v.pos == own.take(2)
         v.lines.forEachIndexed { i, l ->
             val n = "Item ${i + 1}"
-            if (!Regex("^\\d{4,8}$").matches(l.hsn)) p += "$n: HSN 4 se 8 ankon ka chahiye"
-            if (l.txval <= 0) p += "$n: taxable rakam khaali hai"
-            if (RATES.none { it == l.rt }) p += "$n: rate ${l.rt}% sahi nahi"
+            if (!Regex("^\\d{4,8}$").matches(l.hsn)) p += "$n: HSN/SAC must be 4 to 8 digits"
+            if (l.txval <= 0) p += "$n: taxable value is missing"
+            if (RATES.none { it == l.rt }) p += "$n: ${l.rt}% is not a valid GST rate"
             if (own.isNotEmpty() && l.rt > 0) {
-                if (intra && l.iamt > 0) p += "$n: apne state me sale par IGST nahi, CGST+SGST lagta hai"
-                if (!intra && (l.camt > 0 || l.samt > 0)) p += "$n: doosre state me sale par IGST lagta hai"
+                if (intra && l.iamt > 0) p += "$n: intra-state supply must carry CGST + SGST, not IGST"
+                if (!intra && (l.camt > 0 || l.samt > 0)) p += "$n: inter-state supply must carry IGST"
             }
             val want = l.txval * l.rt / 100
-            if (abs(want - (l.iamt + l.camt + l.samt)) > max(1.5, l.txval * 0.002)) p += "$n: tax rate se mel nahi khata"
+            if (abs(want - (l.iamt + l.camt + l.samt)) > max(1.5, l.txval * 0.002)) p += "$n: tax amount does not match the rate"
         }
         val tot = v.txval() + v.tax() + v.other
         if (v.value > 0 && v.lines.isNotEmpty() && abs(tot - v.value) > 1.0)
-            p += "Taxable + tax" + (if (v.other != 0.0) " + freight/extra" else "") +
-                " (${money(tot)}) bill value (${money(v.value)}) se mel nahi khata"
+            p += "Taxable + tax" + (if (v.other != 0.0) " + other charges" else "") +
+                " (${money(tot)}) does not match invoice value (${money(v.value)})"
         return p
     }
 
@@ -508,21 +508,21 @@ object Gst {
             if (v.value > 0 && abs(gap) > 1.0) {
                 v.other = r2(v.other + gap)
                 v.otherLabel = if (v.otherLabel.isBlank())
-                    (if (gap > 0) "freight / extra charge" else "discount / kam rakam") + " (bill value se nikala)"
-                else v.otherLabel + " + baaki farq"
+                    (if (gap > 0) "Freight / other charges" else "Discount") + " (derived from invoice value)"
+                else v.otherLabel + " + balance"
             }
             return null
         }
         val totalWrong = v.value > 0 && abs(gap) > 1.0
 
         val why = mutableListOf<String>()
-        if (t <= 0) why += "taxable khaali tha"
+        if (t <= 0) why += "taxable value was missing"
         else {
-            if (totalWrong) why += "taxable + tax (${money(t + gst + cess + v.other)}) bill value (${money(v.value)}) se mel nahi kha raha tha"
-            if (taxWrong) why += "tax ${money(gst)} tha, rate ke hisaab se ${money(want)} banta hai"
+            if (totalWrong) why += "taxable value + tax (${money(t + gst + cess + v.other)}) did not match the invoice value (${money(v.value)})"
+            if (taxWrong) why += "tax charged was ${money(gst)}; at the stated rate it should be ${money(want)}"
         }
-        if (typeWrong) why += if (intra) "apne state ki sale par IGST laga tha, CGST + SGST hona chahiye"
-        else "doosre state ki sale par CGST + SGST laga tha, IGST hona chahiye"
+        if (typeWrong) why += if (intra) "IGST was charged on an intra-state supply; CGST + SGST applies"
+        else "CGST + SGST was charged on an inter-state supply; IGST applies"
         val before = "Taxable ${money(t)}, tax ${money(gst)}"
 
         // Bill value pakki maan kar taxable dobara nikalna (kai item ho to unke hisse ke anupaat me)
@@ -549,9 +549,9 @@ object Gst {
         }
         if (v.value <= 0) v.value = r2(v.txval() + v.tax() + v.other)
         val after = "Taxable ${money(v.txval())}, tax ${money(v.lines.sumOf { it.iamt + it.camt + it.samt })}"
-        return "Is bill ki calculation galat thi: " + why.joinToString("; ") +
-            ".\nSahi kiya: $before → $after" + if (v.value > 0) " (bill value ${money(v.value)} ke hisaab se" +
-            (if (v.other != 0.0) ", ${v.otherLabel.ifBlank { "freight/extra" }} ${money(v.other)} alag rakh kar)" else ")") else ""
+        return "Reason: " + why.joinToString("; ") +
+            ".\nCorrected: $before → $after" + if (v.value > 0) " (based on invoice value ${money(v.value)}" +
+            (if (v.other != 0.0) ", excluding ${v.otherLabel.ifBlank { "other charges" }} ${money(v.other)})" else ")") else ""
     }
 
     // ---------------- JSON ----------------
@@ -746,14 +746,14 @@ object Gst {
     /** Return banane se pehle rokne wali galtiyan */
     fun validate(r: R1): List<String> {
         val e = mutableListOf<String>()
-        if (!gstinOk(r.gstin)) e += "Bill pe aapka GSTIN nahi mila — upar khud bhar dijiye"
-        if (!Regex("^(0[1-9]|1[0-2])20\\d{2}$").matches(r.fp)) e += "Mahina pata nahi chala — upar \"Mahina\" dabakar chun lijiye"
-        if (r.invs.isEmpty()) e += "Ek bhi bill nahi hai"
+        if (!gstinOk(r.gstin)) e += "Your GSTIN could not be detected — please enter it at the top"
+        if (!Regex("^(0[1-9]|1[0-2])20\\d{2}$").matches(r.fp)) e += "Return period not detected — tap \"Return period\" to select it"
+        if (r.invs.isEmpty()) e += "No invoices added"
         val seen = HashSet<String>()
         r.invs.forEach { v ->
-            if (!seen.add(v.inum.trim().uppercase())) e += "Bill ${v.inum} do baar hai"
-            invProblems(v, r.gstin).filter { !it.contains("mel nahi") && !it.contains("aapke GSTIN") }
-                .forEach { e += "Bill ${v.inum.ifBlank { "(bina number)" }}: $it" }
+            if (!seen.add(v.inum.trim().uppercase())) e += "Invoice ${v.inum} appears more than once"
+            invProblems(v, r.gstin).filter { !it.contains("does not match") && !it.contains("does not appear") }
+                .forEach { e += "Invoice ${v.inum.ifBlank { "(no number)" }}: $it" }
         }
         return e
     }

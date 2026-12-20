@@ -31,7 +31,7 @@ class ShareActivity : AppCompatActivity() {
 
         val uris = incomingUris()
         if (uris.isEmpty()) {
-            toast("Koi file nahi mili")
+            toast("No file received")
             finish()
             return
         }
@@ -47,7 +47,7 @@ class ShareActivity : AppCompatActivity() {
                     val out = Store.newFile(dir, name.substringBeforeLast('.'), ext)
                     if (Store.copyUriTo(this, u, out)) out else null
                 }
-                if (files.isEmpty()) error("File khul nahi paayi")
+                if (files.isEmpty()) error("The file could not be opened")
                 if (toGst) files else saveDocs(files)
             }
             runOnUiThread {
@@ -58,10 +58,10 @@ class ShareActivity : AppCompatActivity() {
                                 .putStringArrayListExtra(GstActivity.EXTRA_FILES, ArrayList(files.map { it.absolutePath }))
                         )
                     } else {
-                        toast("✅ ${files.size} document Scan Karo mein save ho gaya")
+                        toast("${files.size} document(s) saved to Scan Karo")
                         startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     }
-                }.onFailure { toast(it.message ?: "Kuch gadbad ho gayi") }
+                }.onFailure { toast(it.message ?: "Something went wrong") }
                 finish()
             }
         }
