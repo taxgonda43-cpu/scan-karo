@@ -240,12 +240,10 @@ class DocumentActivity : BaseActivity() {
         ))
     }
 
+    /** Opens the camera straight away; the scanner itself offers gallery import */
     private fun addPages() {
         addTarget = file
-        menu("Add pages", listOf(
-            "Scan pages" to { startScan(ScanMode.ADD) },
-            "Import from gallery" to { pickImages(ImgMode.ADD) },
-        ))
+        startScan(ScanMode.ADD)
     }
 
     private fun pageActions(i: Int) {
