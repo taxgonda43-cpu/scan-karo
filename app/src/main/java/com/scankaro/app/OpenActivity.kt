@@ -39,15 +39,17 @@ class OpenActivity : AppCompatActivity() {
                 val name = displayName(uri) ?: "Document ${Store.stamp()}"
                 val tmp = File(cacheDir, "open_${System.nanoTime()}")
                 if (!Store.copyUriTo(this, uri, tmp)) error("The file could not be opened")
-                val ext = sniff(tmp) ?: run {
-                    val old = isOldOffice(tmp)
-                    tmp.delete()
-                    error(if (old) "Older .doc/.xls files are not supported. Please save the file as .docx or .xlsx."
-                    else "This file type is not supported")
+                val base = name.substringBeforeLast('.')
+                val ext = sniff(tmp)
+                if (ext == null) {
+                    // Excel/Word 97-2003, or HTML/XML "spreadsheets" saved as .xls by banks and portals
+                    val converted = try { LegacyOffice.convert(this, tmp, base) } finally { tmp.delete() }
+                    converted ?: error("This file type is not supported")
+                } else {
+                    val out = Store.newFile(Store.docsDir(this), base, ext)
+                    if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+                    out
                 }
-                val out = Store.newFile(Store.docsDir(this), name.substringBeforeLast('.'), ext)
-                if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
-                out
             }
             runOnUiThread {
                 result.onSuccess { f ->

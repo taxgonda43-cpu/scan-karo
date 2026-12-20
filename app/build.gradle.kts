@@ -11,8 +11,8 @@ android {
         applicationId = "com.scankaro.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 15
-        versionName = "6.1"
+        versionCode = 16
+        versionName = "6.2"
     }
 
     buildTypes {
@@ -23,6 +23,11 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+    packaging {
+        resources {
+            pickFirsts += setOf("META-INF/LICENSE*", "META-INF/NOTICE*", "META-INF/DEPENDENCIES", "META-INF/*.md")
+        }
     }
     kotlinOptions {
         jvmTarget = "17"
@@ -37,4 +42,7 @@ dependencies {
     implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
+    // Reading Excel 97-2003 (.xls) and Word 97-2003 (.doc)
+    implementation("org.apache.poi:poi:3.17")
+    implementation("org.apache.poi:poi-scratchpad:3.17")
 }

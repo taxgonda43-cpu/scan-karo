@@ -47,6 +47,8 @@ class ShareActivity : AppCompatActivity() {
                             mime.contains("pdf") -> "pdf"
                             mime.contains("wordprocessingml") -> "docx"
                             mime.contains("spreadsheetml") -> "xlsx"
+                            mime.contains("ms-excel") -> "xls"
+                            mime.contains("msword") -> "doc"
                             else -> "jpg"
                         }
                     }
@@ -86,6 +88,9 @@ class ShareActivity : AppCompatActivity() {
             val d = Store.newFile(Store.docsDir(this), f.nameWithoutExtension, f.extension.lowercase())
             f.copyTo(d, overwrite = true)
             out += d
+        }
+        files.filter { it.extension.lowercase() in setOf("xls", "doc", "xml", "htm", "html") }.forEach { f ->
+            LegacyOffice.convert(this, f, f.nameWithoutExtension)?.let { out += it }
         }
         val imgs = files.filter { it.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic") }
         if (imgs.isNotEmpty()) {

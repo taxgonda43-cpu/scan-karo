@@ -259,14 +259,21 @@ abstract class BaseActivity : AppCompatActivity() {
         work("Importing…", {
             uris.mapNotNull { u ->
                 val dn = displayName(u)
-                val ext = extOf(u, dn) ?: run { skipped++; return@mapNotNull null }
                 val name = dn?.substringBeforeLast('.') ?: "Imported ${Store.stamp()}"
+                val ext = extOf(u, dn)
+                if (ext == null) {
+                    // older .xls/.doc, or HTML/XML spreadsheets saved as .xls
+                    val tmp = File(cacheDir, "import_${System.nanoTime()}")
+                    val conv = if (Store.copyUriTo(this, u, tmp)) try { LegacyOffice.convert(this, tmp, name) } finally { tmp.delete() } else null
+                    if (conv == null) skipped++
+                    return@mapNotNull conv
+                }
                 val out = Store.newFile(Store.docsDir(this), name, ext)
                 if (Store.copyUriTo(this, u, out)) out else null
             }
         }) { files ->
             onDocsChanged()
-            if (skipped > 0) toast("$skipped file(s) skipped — older .doc/.xls formats are not supported; save them as .docx/.xlsx")
+            if (skipped > 0) toast("$skipped file(s) skipped — this file type is not supported")
             when {
                 then != null -> then(files.filter { it.extension == "pdf" })
                 files.size == 1 -> openAny(files[0])
