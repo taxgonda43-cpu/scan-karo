@@ -52,6 +52,8 @@ class MainActivity : BaseActivity() {
     private val cGold = Color.parseColor("#F5B800")
     private val cPurple = Color.parseColor("#9C6BFF")
     private val cOrange = Color.parseColor("#FF9442")
+    private val cWord = Color.parseColor("#4A7FD4")
+    private val cExcel = Color.parseColor("#2E9B5F")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -175,8 +177,8 @@ class MainActivity : BaseActivity() {
         })
         bar.addView(iconButton(R.drawable.ic_share, TEXT) { shareFiles(selectedFiles()) })
         bar.addView(iconButton(R.drawable.ic_merge_type, TEXT) {
-            val f = selectedFiles()
-            if (f.size < 2) toast("Select at least two documents to merge") else mergeFiles(f)
+            val f = selectedFiles().filter { it.extension.equals("pdf", true) }
+            if (f.size < 2) toast("Select at least two PDF documents to merge") else mergeFiles(f)
         })
         bar.addView(iconButton(R.drawable.ic_delete, DANGER) {
             confirmDeleteMany(selectedFiles()) { selected.clear(); updateSelection() }
@@ -257,7 +259,7 @@ class MainActivity : BaseActivity() {
         list.adapter = adapter
         list.setOnItemClickListener { parent, _, pos, _ ->
             val f = parent.getItemAtPosition(pos) as? File ?: return@setOnItemClickListener
-            if (selected.isNotEmpty()) toggle(f) else openDocument(f)
+            if (selected.isNotEmpty()) toggle(f) else openAny(f)
         }
         list.setOnItemLongClickListener { parent, _, pos, _ ->
             (parent.getItemAtPosition(pos) as? File)?.let { f -> if (selected.isEmpty()) docActions(f) else toggle(f) }
@@ -310,7 +312,7 @@ class MainActivity : BaseActivity() {
                     sortByName = w == 1; d.dismiss(); docAdapter?.refresh()
                 }.show()
         })
-        head.addView(iconButton(R.drawable.ic_upload_file, TEXT) { importPdfs(null) })
+        head.addView(iconButton(R.drawable.ic_upload_file, TEXT) { importAny() })
         page.addView(head)
         page.addView(searchRow(false), LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(dp(16), 0, dp(16), dp(4)) })
 
@@ -350,11 +352,17 @@ class MainActivity : BaseActivity() {
             Tool(R.drawable.ic_document_scanner, cTeal, "Smart Scan") { startScan(ScanMode.DOC) },
             Tool(R.drawable.ic_badge, cBlue, "ID Card") { startScan(ScanMode.ID) },
             Tool(R.drawable.ic_image, cGreen, "Import Images") { pickImages(ImgMode.PDF) },
-            Tool(R.drawable.ic_upload_file, cBlue, "Import Files") { importPdfs(null) },
+            Tool(R.drawable.ic_upload_file, cBlue, "Import Files") { importAny() },
+        ))
+        section("Office", listOf(
+            Tool(R.drawable.ic_description, cWord, "New Word") { newOffice(true) },
+            Tool(R.drawable.ic_grid_view, cExcel, "New Excel") { newOffice(false) },
+            Tool(R.drawable.ic_folder, cGold, "Open File") { importAny() },
         ))
         section("Convert", listOf(
             Tool(R.drawable.ic_text_snippet, cTeal, "To Text") { chooseOcrSource(false) },
             Tool(R.drawable.ic_description, cIndigo, "To Word") { chooseOcrSource(true) },
+            Tool(R.drawable.ic_grid_view, cExcel, "To Excel") { chooseOcrSource(Out.EXCEL) },
             Tool(R.drawable.ic_collections, cGreen, "PDF to Images") { chooseDoc("Select a PDF", ::toImages) },
             Tool(R.drawable.ic_picture_as_pdf, cRed, "Images to PDF") { pickImages(ImgMode.PDF) },
         ))
@@ -465,7 +473,7 @@ class MainActivity : BaseActivity() {
         Tool(R.drawable.ic_document_scanner, cTeal, "Smart Scan") { startScan(ScanMode.DOC) },
         Tool(R.drawable.ic_picture_as_pdf, cRed, "PDF Tools") { showTab(2) },
         Tool(R.drawable.ic_image, cGreen, "Import Images") { pickImages(ImgMode.PDF) },
-        Tool(R.drawable.ic_upload_file, cBlue, "Import Files") { importPdfs(null) },
+        Tool(R.drawable.ic_upload_file, cBlue, "Import Files") { importAny() },
         Tool(R.drawable.ic_badge, cBlue, "ID Card") { startScan(ScanMode.ID) },
         Tool(R.drawable.ic_text_snippet, cTeal, "To Text") { chooseOcrSource(false) },
         Tool(R.drawable.ic_description, cIndigo, "To Word") { chooseOcrSource(true) },
@@ -591,6 +599,17 @@ class MainActivity : BaseActivity() {
             check.setOnClickListener { toggle(f) }
             thumb.setImageDrawable(null)
             lock.visibility = View.GONE
+            val ext = f.extension.lowercase()
+            if (ext != "pdf") {
+                val word = ext == "docx"
+                lock.setImageResource(if (word) R.drawable.ic_description else R.drawable.ic_grid_view)
+                lock.imageTintList = ColorStateList.valueOf(if (word) cWord else cExcel)
+                lock.visibility = View.VISIBLE
+                pages.text = if (word) "Word document · ${Store.sizeText(f.length())}" else "Excel workbook · ${Store.sizeText(f.length())}"
+                return
+            }
+            lock.setImageResource(R.drawable.ic_lock)
+            lock.imageTintList = ColorStateList.valueOf(Color.GRAY)
             thumbIo.execute {
                 val bmp = Store.thumbnail(f, dp(104) * 2)
                 val n = pageCounts[key] ?: Store.pageCount(f).also { pageCounts[key] = it }

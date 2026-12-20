@@ -41,8 +41,14 @@ class ShareActivity : AppCompatActivity() {
                 val dir = File(cacheDir, "incoming").apply { mkdirs() }
                 val files = uris.mapIndexedNotNull { i, u ->
                     val name = displayName(u) ?: "bill_$i"
+                    val mime = contentResolver.getType(u) ?: ""
                     val ext = name.substringAfterLast('.', "").lowercase().ifEmpty {
-                        if ((contentResolver.getType(u) ?: "").contains("pdf")) "pdf" else "jpg"
+                        when {
+                            mime.contains("pdf") -> "pdf"
+                            mime.contains("wordprocessingml") -> "docx"
+                            mime.contains("spreadsheetml") -> "xlsx"
+                            else -> "jpg"
+                        }
                     }
                     val out = Store.newFile(dir, name.substringBeforeLast('.'), ext)
                     if (Store.copyUriTo(this, u, out)) out else null
@@ -59,7 +65,13 @@ class ShareActivity : AppCompatActivity() {
                         )
                     } else {
                         toast("${files.size} document(s) saved to Scan Karo")
-                        startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        val one = files.singleOrNull()
+                        when (one?.extension?.lowercase()) {
+                            "docx" -> startActivity(Intent(this, WordActivity::class.java).putExtra(WordActivity.EXTRA_PATH, one.absolutePath))
+                            "xlsx" -> startActivity(Intent(this, ExcelActivity::class.java).putExtra(ExcelActivity.EXTRA_PATH, one.absolutePath))
+                            "pdf" -> startActivity(Intent(this, DocumentActivity::class.java).putExtra(DocumentActivity.EXTRA_PATH, one.absolutePath))
+                            else -> startActivity(Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }
                     }
                 }.onFailure { toast(it.message ?: "Something went wrong") }
                 finish()
@@ -70,12 +82,12 @@ class ShareActivity : AppCompatActivity() {
     /** PDF waisi hi, photos ki ek PDF */
     private fun saveDocs(files: List<File>): List<File> {
         val out = mutableListOf<File>()
-        files.filter { it.extension == "pdf" }.forEach { f ->
-            val d = Store.newDoc(this, f.nameWithoutExtension)
+        files.filter { it.extension.lowercase() in Store.DOC_TYPES }.forEach { f ->
+            val d = Store.newFile(Store.docsDir(this), f.nameWithoutExtension, f.extension.lowercase())
             f.copyTo(d, overwrite = true)
             out += d
         }
-        val imgs = files.filter { it.extension != "pdf" }
+        val imgs = files.filter { it.extension.lowercase() in setOf("jpg", "jpeg", "png", "webp", "heic") }
         if (imgs.isNotEmpty()) {
             val d = Store.newDoc(this, "Shared ${Store.stamp()}")
             PdfOps.imagesToPdf(this, imgs.map { Uri.fromFile(it) }, d) {}

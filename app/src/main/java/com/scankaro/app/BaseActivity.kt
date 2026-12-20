@@ -49,8 +49,9 @@ abstract class BaseActivity : AppCompatActivity() {
         const val WRAP = -2
     }
 
-    protected enum class ScanMode { DOC, ID, TEXT, WORD, ADD }
-    protected enum class ImgMode { PDF, TEXT, WORD, ADD }
+    protected enum class ScanMode { DOC, ID, TEXT, WORD, EXCEL, ADD }
+    protected enum class Out { TEXT, WORD, EXCEL }
+    protected enum class ImgMode { PDF, TEXT, WORD, EXCEL, ADD }
 
     protected sealed class OcrSource {
         class Images(val uris: List<Uri>) : OcrSource()
@@ -88,6 +89,8 @@ abstract class BaseActivity : AppCompatActivity() {
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/pdf")) { it?.let(::writeSaved) }
     private val saveDocxLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument(Ocr.DOCX_MIME)) { it?.let(::writeSaved) }
+    private val saveXlsxLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")) { it?.let(::writeSaved) }
     private val saveTxtLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { it?.let(::writeSaved) }
 
@@ -142,6 +145,7 @@ abstract class BaseActivity : AppCompatActivity() {
             }
             ScanMode.TEXT -> runOcr(OcrSource.Images(pages), false)
             ScanMode.WORD -> runOcr(OcrSource.Images(pages), true)
+            ScanMode.EXCEL -> runOcr(OcrSource.Images(pages), Out.EXCEL)
         }
     }
 
@@ -158,6 +162,7 @@ abstract class BaseActivity : AppCompatActivity() {
             ImgMode.ADD -> review(uris, addTarget)
             ImgMode.TEXT -> runOcr(OcrSource.Images(uris), false)
             ImgMode.WORD -> runOcr(OcrSource.Images(uris), true)
+            ImgMode.EXCEL -> runOcr(OcrSource.Images(uris), Out.EXCEL)
         }
     }
 
@@ -225,20 +230,56 @@ abstract class BaseActivity : AppCompatActivity() {
         pdfLauncher.launch(arrayOf("application/pdf"))
     }
 
+    /** Import PDFs, Word (.docx) and Excel (.xlsx) files */
+    protected fun importAny() {
+        afterImport = null
+        pdfLauncher.launch(arrayOf(
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            "application/msword", "application/vnd.ms-excel"
+        ))
+    }
+
+    private fun extOf(u: Uri, name: String?): String? {
+        name?.substringAfterLast('.', "")?.lowercase()?.let { if (it in Store.DOC_TYPES) return it }
+        return when (contentResolver.getType(u)) {
+            "application/pdf" -> "pdf"
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" -> "docx"
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" -> "xlsx"
+            else -> null
+        }
+    }
+
     private fun onPdfsPicked(uris: List<Uri>) {
         val then = afterImport
         afterImport = null
         if (uris.isEmpty()) return
+        var skipped = 0
         work("Importing…", {
             uris.mapNotNull { u ->
-                val name = displayName(u)?.substringBeforeLast('.') ?: "Imported ${Store.stamp()}"
-                val out = Store.newDoc(this, name)
+                val dn = displayName(u)
+                val ext = extOf(u, dn) ?: run { skipped++; return@mapNotNull null }
+                val name = dn?.substringBeforeLast('.') ?: "Imported ${Store.stamp()}"
+                val out = Store.newFile(Store.docsDir(this), name, ext)
                 if (Store.copyUriTo(this, u, out)) out else null
             }
         }) { files ->
             onDocsChanged()
-            if (then != null) then(files) else toast("${files.size} document(s) imported")
+            if (skipped > 0) toast("$skipped file(s) skipped — older .doc/.xls formats are not supported; save them as .docx/.xlsx")
+            when {
+                then != null -> then(files.filter { it.extension == "pdf" })
+                files.size == 1 -> openAny(files[0])
+                files.isNotEmpty() -> toast("${files.size} file(s) imported")
+            }
         }
+    }
+
+    /** Copies a file opened from another app into Scan Karo's documents */
+    protected fun importIncoming(u: Uri, ext: String): File? {
+        val name = displayName(u)?.substringBeforeLast('.') ?: "Opened ${Store.stamp()}"
+        val out = Store.newFile(Store.docsDir(this), name, ext)
+        return if (Store.copyUriTo(this, u, out)) out else null
     }
 
     protected fun displayName(u: Uri): String? = try {
@@ -251,31 +292,42 @@ abstract class BaseActivity : AppCompatActivity() {
 
     // ---------------- Text / Word ----------------
 
-    protected fun chooseOcrSource(word: Boolean) {
+    protected fun chooseOcrSource(word: Boolean) = chooseOcrSource(if (word) Out.WORD else Out.TEXT)
+
+    protected fun chooseOcrSource(out: Out) {
         val opts = arrayOf("Scan a document", "Choose from gallery", "Choose a saved PDF")
         AlertDialog.Builder(this)
-            .setTitle(if (word) "Convert to Word" else "Extract text")
+            .setTitle(when (out) { Out.WORD -> "Convert to Word"; Out.EXCEL -> "Convert to Excel"; else -> "Extract text" })
             .setItems(opts) { _, w ->
                 when (w) {
-                    0 -> startScan(if (word) ScanMode.WORD else ScanMode.TEXT)
-                    1 -> pickImages(if (word) ImgMode.WORD else ImgMode.TEXT)
-                    else -> chooseDoc("Select a PDF") { runOcr(OcrSource.Pdf(it), word) }
+                    0 -> startScan(when (out) { Out.WORD -> ScanMode.WORD; Out.EXCEL -> ScanMode.EXCEL; else -> ScanMode.TEXT })
+                    1 -> pickImages(when (out) { Out.WORD -> ImgMode.WORD; Out.EXCEL -> ImgMode.EXCEL; else -> ImgMode.TEXT })
+                    else -> chooseDoc("Select a PDF") { runOcr(OcrSource.Pdf(it), out) }
                 }
             }.show()
     }
 
-    protected fun runOcr(source: OcrSource, word: Boolean) {
+    protected fun runOcr(source: OcrSource, word: Boolean) = runOcr(source, if (word) Out.WORD else Out.TEXT)
+
+    /** Recognises text (Hindi + English) page by page and produces text, a Word document or a workbook */
+    protected fun runOcr(source: OcrSource, out: Out) {
         if (source is OcrSource.Images && source.uris.isEmpty()) return
         work("Recognising text…", { p ->
             val pages = mutableListOf<List<String>>()
+            val scales = mutableListOf<List<Float>>()
+            fun add(bmp: android.graphics.Bitmap) {
+                val l = Ocr.layout(Ocr.recognize(bmp))
+                pages += l.map { it.first }
+                scales += l.map { it.second }
+            }
             val base: String
             when (source) {
                 is OcrSource.Images -> {
-                    base = "Text ${Store.stamp()}"
+                    base = (if (out == Out.EXCEL) "Sheet " else if (out == Out.WORD) "Document " else "Text ") + Store.stamp()
                     source.uris.forEachIndexed { i, u ->
                         p("Reading page ${i + 1} of ${source.uris.size}…")
-                        val bmp = Store.loadBitmap(this, u, 2500) ?: return@forEachIndexed
-                        pages += Ocr.rows(Ocr.recognize(bmp))
+                        val bmp = Store.loadBitmap(this, u, 2600) ?: return@forEachIndexed
+                        add(bmp)
                         bmp.recycle()
                     }
                 }
@@ -285,19 +337,45 @@ abstract class BaseActivity : AppCompatActivity() {
                         val n = minOf(r.pageCount, 60)
                         for (i in 0 until n) {
                             p("Reading page ${i + 1} of $n…")
-                            val bmp = Store.renderPage(r, i, 1800)
-                            pages += Ocr.rows(Ocr.recognize(bmp))
+                            val bmp = Store.renderPage(r, i, 2200)
+                            add(bmp)
                             bmp.recycle()
                         }
                     }
                 }
             }
             if (pages.all { rows -> rows.all { it.isBlank() } }) error("No text was found. Please rescan in good light.")
-            if (word) Store.newFile(Store.exportsDir(this), base, "docx").also { Ocr.writeDocx(pages, it) }
-            else Store.newFile(Store.exportsDir(this), base, "txt").also { it.writeText(Ocr.plain(pages)) }
+            p("Creating file…")
+            when (out) {
+                Out.WORD -> Store.newFile(Store.docsDir(this), base, "docx").also { Ocr.writeDocx(pages, it, scales) }
+                Out.EXCEL -> Store.newFile(Store.docsDir(this), base, "xlsx").also { Ocr.writeXlsx(pages, it) }
+                Out.TEXT -> Store.newFile(Store.exportsDir(this), base, "txt").also { it.writeText(Ocr.plain(pages)) }
+            }
         }) { file ->
-            if (word) wordReady(file)
-            else startActivity(Intent(this, TextActivity::class.java).putExtra(TextActivity.EXTRA_FILE, file.absolutePath))
+            when (out) {
+                Out.TEXT -> startActivity(Intent(this, TextActivity::class.java).putExtra(TextActivity.EXTRA_FILE, file.absolutePath))
+                else -> { onDocsChanged(); toast("Saved: ${file.name} — review and edit it now"); openAny(file) }
+            }
+        }
+    }
+
+    /** Opens any supported file in the right screen */
+    protected fun openAny(f: File) {
+        when (f.extension.lowercase()) {
+            "pdf" -> openDocument(f)
+            "docx" -> startActivity(Intent(this, WordActivity::class.java).putExtra(WordActivity.EXTRA_PATH, f.absolutePath))
+            "xlsx" -> startActivity(Intent(this, ExcelActivity::class.java).putExtra(ExcelActivity.EXTRA_PATH, f.absolutePath))
+            else -> openExternal(f)
+        }
+    }
+
+    /** Creates a blank Word document or workbook and opens it */
+    protected fun newOffice(word: Boolean) {
+        askText(if (word) "New Word document" else "New Excel workbook", "Name", initial = (if (word) "Document " else "Sheet ") + Store.stamp()) { name ->
+            work("Creating…", {
+                if (word) Store.newFile(Store.docsDir(this), name, "docx").also { DocxDoc.create(it, "") }
+                else Store.newFile(Store.docsDir(this), name, "xlsx").also { XlsxBook.create(it, emptyList()) }
+            }) { f -> onDocsChanged(); openAny(f) }
         }
     }
 
@@ -314,6 +392,19 @@ abstract class BaseActivity : AppCompatActivity() {
     // ---------------- Document actions ----------------
 
     protected fun docActions(f: File, onRenamed: (File) -> Unit = {}, onDeleted: () -> Unit = {}) {
+        if (f.extension.lowercase() != "pdf") {
+            val office = listOf<Pair<String, () -> Unit>>(
+                "Open" to { openAny(f) },
+                "Share" to { share(f) },
+                "Save to device" to { saveToDevice(f) },
+                "Rename" to { rename(f, onRenamed) },
+                "Open with…" to { openExternal(f) },
+                "Delete" to { confirmDelete(f, onDeleted) },
+            )
+            AlertDialog.Builder(this).setTitle(f.nameWithoutExtension)
+                .setItems(office.map { it.first }.toTypedArray()) { _, w -> office[w].second() }.show()
+            return
+        }
         val acts = listOf<Pair<String, () -> Unit>>(
             "Open" to { openDocument(f) },
             "Share" to { share(f) },
@@ -340,7 +431,7 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     protected fun chooseDoc(title: String, cb: (File) -> Unit) {
-        val docs = Store.listDocs(this)
+        val docs = Store.listPdfs(this)
         val names = arrayOf("Browse device…") + docs.map { it.nameWithoutExtension }
         AlertDialog.Builder(this).setTitle(title)
             .setItems(names) { _, w ->
@@ -349,7 +440,7 @@ abstract class BaseActivity : AppCompatActivity() {
     }
 
     protected fun mergeTool() {
-        val docs = Store.listDocs(this)
+        val docs = Store.listPdfs(this)
         if (docs.size < 2) {
             AlertDialog.Builder(this).setTitle("Merge PDFs")
                 .setMessage("At least two documents are required. Import PDFs from your device?")
@@ -501,7 +592,7 @@ abstract class BaseActivity : AppCompatActivity() {
     protected fun rename(f: File, onRenamed: (File) -> Unit = {}) {
         askText("Rename", "Document name", initial = f.nameWithoutExtension) { name ->
             val clean = Store.cleanName(name)
-            val target = File(f.parentFile, "$clean.pdf")
+            val target = File(f.parentFile, "$clean.${f.extension}")
             when {
                 clean.isEmpty() -> toast("Please enter a name")
                 target.exists() -> toast("A document with this name already exists")
@@ -591,6 +682,7 @@ abstract class BaseActivity : AppCompatActivity() {
         when (f.extension.lowercase()) {
             "pdf" -> savePdfLauncher.launch(f.name)
             "docx" -> saveDocxLauncher.launch(f.name)
+            "xlsx" -> saveXlsxLauncher.launch(f.name)
             else -> saveTxtLauncher.launch(f.name)
         }
     }

@@ -29,9 +29,15 @@ object Store {
     fun docsDir(c: Context) = File(c.filesDir, "scans").apply { mkdirs() }
     fun exportsDir(c: Context) = File(c.cacheDir, "shared").apply { mkdirs() }
 
+    val DOC_TYPES = setOf("pdf", "docx", "xlsx")
+
+    /** All documents: PDFs, Word and Excel files */
     fun listDocs(c: Context): List<File> =
-        docsDir(c).listFiles { f -> f.isFile && f.extension.equals("pdf", true) }
+        docsDir(c).listFiles { f -> f.isFile && f.extension.lowercase() in DOC_TYPES }
             ?.sortedByDescending { it.lastModified() } ?: emptyList()
+
+    /** PDF documents only */
+    fun listPdfs(c: Context): List<File> = listDocs(c).filter { it.extension.equals("pdf", true) }
 
     fun stamp(): String = SimpleDateFormat("dd-MM-yyyy HH.mm", Locale.US).format(Date())
     fun dateText(f: File): String =
@@ -138,6 +144,7 @@ object Store {
     fun mimeOf(f: File): String = when (f.extension.lowercase()) {
         "pdf" -> "application/pdf"
         "docx" -> Ocr.DOCX_MIME
+        "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         "jpg", "jpeg" -> "image/jpeg"
         "json" -> "application/json"
         else -> "text/plain"

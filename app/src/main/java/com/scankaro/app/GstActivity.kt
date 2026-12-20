@@ -246,7 +246,7 @@ class GstActivity : AppCompatActivity() {
     }
 
     private fun choosePdf() {
-        val docs = Store.listDocs(this)
+        val docs = Store.listPdfs(this)
         val names = arrayOf("Browse device…") + docs.map { it.nameWithoutExtension }
         AlertDialog.Builder(this).setTitle("Select a PDF")
             .setItems(names) { _, w -> if (w == 0) pdfLauncher.launch(arrayOf("application/pdf")) else readPdf(docs[w - 1]) }

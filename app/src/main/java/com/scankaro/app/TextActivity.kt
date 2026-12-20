@@ -85,22 +85,17 @@ class TextActivity : AppCompatActivity() {
         startActivity(Intent.createChooser(i, "Share text"))
     }
 
+    /** Saves the edited text as a Word document and opens it in the Word editor */
     private fun makeWord() {
-        val out = Store.newFile(Store.exportsDir(this), baseName, "docx")
+        val out = Store.newFile(Store.docsDir(this), baseName, "docx")
         try {
             Ocr.writeDocx(listOf(editor.text.toString().split('\n')), out)
         } catch (e: Exception) {
             toast("Unable to create Word document: ${e.message}")
             return
         }
-        pending = out
-        AlertDialog.Builder(this)
-            .setTitle("Word document ready")
-            .setMessage(out.name)
-            .setPositiveButton("Open") { _, _ -> open(out) }
-            .setNeutralButton("Save to device") { _, _ -> saveDocx.launch(out.name) }
-            .setNegativeButton("Share") { _, _ -> share(out) }
-            .show()
+        toast("Saved: ${out.name}")
+        startActivity(Intent(this, WordActivity::class.java).putExtra(WordActivity.EXTRA_PATH, out.absolutePath))
     }
 
     private fun open(f: File) {
