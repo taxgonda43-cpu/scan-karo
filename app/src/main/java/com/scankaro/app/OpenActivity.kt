@@ -1,0 +1,98 @@
+package com.scankaro.app
+
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.view.Gravity
+import android.widget.FrameLayout
+import android.widget.ProgressBar
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.zip.ZipFile
+
+/**
+ * "Open with Scan Karo" from WhatsApp, file managers or e-mail.
+ * Detects the real file type from its contents (apps often send Word/Excel files as a generic type),
+ * saves it to Scan Karo and opens it in the right screen.
+ */
+class OpenActivity : AppCompatActivity() {
+
+    private val io = Executors.newSingleThreadExecutor()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(FrameLayout(this).apply {
+            addView(ProgressBar(this@OpenActivity), FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+            ))
+        })
+        if (savedInstanceState != null) return
+        @Suppress("DEPRECATION")
+        val uri: Uri? = intent.data ?: intent.getParcelableExtra(Intent.EXTRA_STREAM)
+        if (uri == null) { finish(); return }
+
+        io.execute {
+            val result = runCatching {
+                val name = displayName(uri) ?: "Document ${Store.stamp()}"
+                val tmp = File(cacheDir, "open_${System.nanoTime()}")
+                if (!Store.copyUriTo(this, uri, tmp)) error("The file could not be opened")
+                val ext = sniff(tmp) ?: run {
+                    val old = isOldOffice(tmp)
+                    tmp.delete()
+                    error(if (old) "Older .doc/.xls files are not supported. Please save the file as .docx or .xlsx."
+                    else "This file type is not supported")
+                }
+                val out = Store.newFile(Store.docsDir(this), name.substringBeforeLast('.'), ext)
+                if (!tmp.renameTo(out)) { tmp.copyTo(out, overwrite = true); tmp.delete() }
+                out
+            }
+            runOnUiThread {
+                result.onSuccess { f ->
+                    val target = when (f.extension) {
+                        "docx" -> Intent(this, WordActivity::class.java).putExtra(WordActivity.EXTRA_PATH, f.absolutePath)
+                        "xlsx" -> Intent(this, ExcelActivity::class.java).putExtra(ExcelActivity.EXTRA_PATH, f.absolutePath)
+                        else -> Intent(this, DocumentActivity::class.java).putExtra(DocumentActivity.EXTRA_PATH, f.absolutePath)
+                    }
+                    startActivity(target)
+                }.onFailure { Toast.makeText(this, it.message ?: "Unable to open the file", Toast.LENGTH_LONG).show() }
+                finish()
+            }
+        }
+    }
+
+    /** Returns pdf, docx or xlsx by looking inside the file */
+    private fun sniff(f: File): String? {
+        val head = ByteArray(8)
+        val n = f.inputStream().use { it.read(head) }
+        if (n >= 4 && head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() && head[2] == 'D'.code.toByte() && head[3] == 'F'.code.toByte()) return "pdf"
+        if (n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) {
+            return try {
+                ZipFile(f).use { z ->
+                    when {
+                        z.getEntry("word/document.xml") != null -> "docx"
+                        z.getEntry("xl/workbook.xml") != null -> "xlsx"
+                        else -> null
+                    }
+                }
+            } catch (e: Exception) { null }
+        }
+        return null
+    }
+
+    private fun isOldOffice(f: File): Boolean = try {
+        val h = ByteArray(4)
+        f.inputStream().use { it.read(h) }
+        h[0] == 0xD0.toByte() && h[1] == 0xCF.toByte() && h[2] == 0x11.toByte() && h[3] == 0xE0.toByte()
+    } catch (e: Exception) { false }
+
+    private fun displayName(u: Uri): String? = try {
+        contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+            if (it.moveToFirst()) it.getString(0) else null
+        }
+    } catch (e: Exception) {
+        u.lastPathSegment
+    }
+}
