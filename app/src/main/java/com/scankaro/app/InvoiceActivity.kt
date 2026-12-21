@@ -87,7 +87,15 @@ class InvoiceActivity : AppCompatActivity() {
         }
         form.addView(calcView)
         showCalc()
-        billImage(inv.src)?.let { form.addView(it) }
+        billImage(inv.src)?.let {
+            form.addView(it)
+            billSrc = inv.src
+            val ai = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            ai.addView(button("Read with Claude") { askAi(CLAUDE) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            ai.addView(button("Read with Gemini") { askAi(GEMINI) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            form.addView(ai)
+            form.addView(button("Paste reply from Claude / Gemini") { pasteAi(true) })
+        }
         if (inv.notes.isNotBlank()) {
             form.addView(TextView(this).apply {
                 text = "Please check: " + inv.notes + "."
@@ -157,6 +165,128 @@ class InvoiceActivity : AppCompatActivity() {
         root.addView(bottom)
         setContentView(root)
         refreshKind()
+    }
+
+    private var billSrc = ""
+    private var waitingForAi = false
+    private var lastPasted = ""
+
+    private val CLAUDE = "com.anthropic.claude"
+    private val GEMINI = "com.google.android.apps.bard"
+
+    private val aiPrompt = """
+Read this Indian GST invoice image (it may be handwritten). Reply with ONLY this JSON, no other text:
+{"scankaro":1,"supplier_gstin":"","recipient_gstin":"","recipient_name":"","invoice_no":"","invoice_date":"dd-mm-yyyy","place_of_supply_state_code":"","items":[{"description":"","hsn":"","qty":0,"gst_rate_percent":0,"taxable_value":0,"cgst":0,"sgst":0,"igst":0}],"other_charges":0,"invoice_total":0,"tax_shown_on_bill":true}
+Rules: copy only what is written on the bill; leave a field empty ("" or 0) if it is not written or cannot be read; do not guess GSTIN digits; amounts as plain numbers; set tax_shown_on_bill to false if the bill shows no CGST/SGST/IGST amounts.
+""".trim()
+
+    /**
+     * Sends the bill photo to the Claude or Gemini app on this phone (the user's own signed-in app).
+     * The user taps Send, copies the reply and comes back: the reply is filled in automatically.
+     */
+    private fun askAi(pkg: String) {
+        val f = java.io.File(billSrc)
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Scan Karo prompt", aiPrompt))
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, Store.uriFor(this@InvoiceActivity, f))
+            putExtra(Intent.EXTRA_TEXT, aiPrompt)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val name = if (pkg == CLAUDE) "Claude" else "Gemini"
+        val opened = try {
+            startActivity(Intent(send).setPackage(pkg)); true
+        } catch (e: Exception) { false }
+        if (!opened) {
+            AlertDialog.Builder(this)
+                .setMessage("The $name app is not installed on this phone. Install it from the Play Store and sign in once, then try again.")
+                .setPositiveButton("Open Play Store") { _, _ ->
+                    try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("market://details?id=$pkg"))) } catch (e: Exception) { }
+                }
+                .setNegativeButton("Cancel", null).show()
+            return
+        }
+        waitingForAi = true
+        android.widget.Toast.makeText(this,
+            "In $name: if the instructions are not already typed, long-press the message box and Paste. Send, then copy the reply and come back.",
+            android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // clipboard can only be read while this screen has focus
+        if (hasFocus && waitingForAi) pasteAi(false)
+    }
+
+    private fun pasteAi(manual: Boolean) {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+        val a = t.indexOf('{'); val b = t.lastIndexOf('}')
+        val json = if (a >= 0 && b > a) try { JSONObject(t.substring(a, b + 1)) } catch (e: Exception) { null } else null
+        if (json == null || !(json.has("invoice_no") || json.has("items")) || t == aiPrompt) {
+            if (manual) AlertDialog.Builder(this)
+                .setMessage("No reply found. In Claude or Gemini, copy the whole reply (the part that starts with { ), then come back and tap Paste again.")
+                .setPositiveButton("OK", null).show()
+            return
+        }
+        if (!manual && t == lastPasted) return
+        lastPasted = t
+        waitingForAi = false
+        fillFromAi(json)
+        AlertDialog.Builder(this)
+            .setTitle("Filled from the reply")
+            .setMessage("Please compare with the bill photo before saving. AI can misread handwriting.")
+            .setPositiveButton("OK", null).show()
+    }
+
+    private fun fillFromAi(o: JSONObject) {
+        fun str(k: String) = o.optString(k, "").trim().takeIf { it.isNotEmpty() && it != "null" }
+        fun numOf(j: JSONObject, k: String) = j.optString(k, "").replace(",", "").replace("₹", "").trim().toDoubleOrNull() ?: 0.0
+        str("supplier_gstin")?.uppercase()?.replace(" ", "")?.takeIf { Gst.gstinOk(it) }?.let { seller.setText(it) }
+        str("recipient_gstin")?.uppercase()?.replace(" ", "")?.takeIf { Gst.gstinOk(it) }?.let { buyer.setText(it) }
+        str("recipient_name")?.let { party.setText(it.take(40)) }
+        str("invoice_no")?.let { inum.setText(it.take(16)) }
+        str("invoice_date")?.let { Gst.normDate(it) }?.takeIf { Gst.dateOk(it) }?.let { idt.setText(it) }
+        str("place_of_supply_state_code")?.filter { it.isDigit() }?.takeIf { it.isNotEmpty() }?.let { pos.setText(it.padStart(2, '0')) }
+        val total = numOf(o, "invoice_total")
+        val other = numOf(o, "other_charges")
+        val taxShown = o.optBoolean("tax_shown_on_bill", true)
+        val oldHsn = lineViews.firstOrNull()?.hsn?.text?.toString() ?: ""
+        val oldRate = selectedRate(lineViews.firstOrNull())
+        val arr = o.optJSONArray("items") ?: org.json.JSONArray()
+        val lines = (0 until arr.length()).map { arr.getJSONObject(it) }.map { j ->
+            val r = numOf(j, "gst_rate_percent")
+            Gst.Line(
+                hsn = j.optString("hsn", "").filter { it.isDigit() }.ifEmpty { oldHsn },
+                desc = j.optString("description", "").take(60),
+                qty = numOf(j, "qty"), rt = if (r > 0) Gst.nearRate(r) else oldRate,
+                txval = numOf(j, "taxable_value"),
+                iamt = numOf(j, "igst"), camt = numOf(j, "cgst"), samt = numOf(j, "sgst")
+            )
+        }.filter { it.txval > 0 || it.desc.isNotBlank() }
+        if (lines.isNotEmpty()) {
+            linesBox.removeAllViews(); lineViews.clear()
+            lines.forEach(::addLine)
+        }
+        if (total > 0) value.setText(fmt(total))
+        otherEt.setText(fmt(other))
+        if (!taxShown && total > 0) {
+            // only a total on the bill: tax-inclusive at each item's rate, split by item amounts
+            val base = total - other
+            val w = lineViews.map { maxOf(d(it.tx), 0.0) }
+            val wSum = w.sum()
+            lineViews.forEachIndexed { i, lv ->
+                val share = if (wSum > 0) base * w[i] / wSum else base / lineViews.size
+                lv.tx.setText(fmt(Gst.r2(share / (1 + selectedRate(lv) / 100))))
+            }
+            autoTax()
+            calcNote = "Tax not shown on the bill: worked out from the total (tax-inclusive). Check the rate."
+            calcView.text = calcNote
+            calcView.visibility = View.VISIBLE
+        } else if (lineViews.all { d(it.ig) + d(it.cg) + d(it.sg) == 0.0 } && lineViews.any { d(it.tx) > 0 }) {
+            autoTax()
+        }
     }
 
     /** The bill itself, so handwritten details can be typed in without leaving this screen; tap to enlarge */
