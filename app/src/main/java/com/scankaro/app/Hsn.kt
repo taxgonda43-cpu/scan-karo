@@ -28,6 +28,8 @@ object Hsn {
     /** Aam dukaan ki cheezein; rate GST 2.0 (22-09-2025 se) ke hisaab se. Pehle wali rule pehle jeetati hai. */
     private val RULES = listOf(
         rule("solar\\s*(panel|plate|module)|सोलर\\s*(पैनल|प्लेट)", "8541", 5.0, "Solar panel"),
+        // solar inverter / PCU / charge controller: HSN 8504; rate is 5% only when supplied as part of a solar power system, else 18%
+        rule("solar\\s*(inverter|invertor|pcu|ups|charge|controller)|\\bnxg\\s*\\d|\\bpcu\\b|mppt|सोलर\\s*इन्वर्टर", "8504", 18.0, "Solar inverter"),
         rule("inverter|invertor|इन्वर्टर|इनवर्टर|\\bups\\b|\\b\\d{3,5}\\s*va\\b|stabili[sz]er|स्टेबलाइजर", "8504", 18.0, "Inverter / UPS"),
         rule("batt?ery|batt?ry|बैट्री|बैटरी|बेट्री|amaron|exide|\\b\\d{2,3}\\s*ah\\b", "8507", 18.0, "Battery"),
         rule("\\bac\\b|air\\s*condition|एसी", "8415", 18.0, "Air conditioner"),

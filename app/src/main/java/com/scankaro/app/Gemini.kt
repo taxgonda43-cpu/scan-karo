@@ -20,7 +20,7 @@ object Gemini {
     const val PROMPT = """
 Read this Indian GST invoice image (it may be handwritten, Hindi or English). Reply with ONLY this JSON:
 {"supplier_gstin":"","recipient_gstin":"","recipient_name":"","invoice_no":"","invoice_date":"dd-mm-yyyy","place_of_supply_state_code":"","items":[{"description":"","hsn":"","qty":0,"gst_rate_percent":0,"taxable_value":0,"cgst":0,"sgst":0,"igst":0}],"other_charges":0,"invoice_total":0,"tax_shown_on_bill":true}
-Rules: copy only what is written on the bill; leave a field empty ("" or 0) if it is not written or cannot be read; never guess GSTIN characters; amounts as plain numbers; recipient_name in English letters; set tax_shown_on_bill to false if the bill shows no CGST/SGST/IGST amounts; item taxable_value is the amount written against the item.
+Rules: copy only what is written on the bill; leave a field empty ("" or 0) if it is not written or cannot be read; never guess GSTIN characters; amounts as plain numbers; recipient_name in English letters; set tax_shown_on_bill to false if the bill shows no CGST/SGST/IGST amounts; item taxable_value is the amount written against the item. In each item description, after the name, add what the item is in plain English (e.g. "Luminous NXG2350 - solar inverter", "Amaron 200AH - battery").
 """
 
     private fun prefs(c: Context) = c.getSharedPreferences("gemini", Context.MODE_PRIVATE)
