@@ -167,6 +167,28 @@ object Hsn {
     }
 
     /** Tax-inclusive rakam ko us rate pe line me badalna */
+    /** HSN/rate that Gemini suggested from item names (only lines still without a valid HSN) */
+    fun applyAi(v: Gst.Inv, found: Map<String, Pair<String, Double>>) {
+        val inclusive = v.notes.contains("Tax not shown")
+        val inter = v.lines.any { it.iamt > 0 }
+        var used = false
+        for (l in v.lines) {
+            if (hsnOk(l.hsn) || l.desc.isBlank()) continue
+            val (h, r) = found[l.desc.trim()] ?: continue
+            l.hsn = h
+            val rt = Gst.nearRate(r)
+            if (inclusive) incl(l, l.txval + l.tax(), rt, inter)
+            else if (l.tax() == 0.0) { l.rt = rt }
+            used = true
+        }
+        if (!used) return
+        var notes = v.notes.split(" • ").filter { it.isNotBlank() }
+        if (v.lines.all { hsnOk(it.hsn) }) notes = notes.filterNot { it.startsWith("HSN/SAC") }
+        if (inclusive) notes = notes.filterNot { it.startsWith("Tax not shown") }
+        notes = notes + "HSN and rate suggested by Gemini from the item name: please check"
+        v.notes = notes.joinToString(" • ")
+    }
+
     private fun incl(l: Gst.Line, gross: Double, rt: Double, inter: Boolean) {
         val base = Gst.r2(gross / (1 + rt / 100))
         val tt = Gst.r2(gross - base)

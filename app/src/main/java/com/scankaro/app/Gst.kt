@@ -215,7 +215,8 @@ object Gst {
     fun applyDefaults(v: Inv, hsn: String, rate: Double, own: String) {
         if (hsn.isNotBlank()) v.lines.filter { !Regex("^\\d{4,8}$").matches(it.hsn) }.forEach { it.hsn = hsn }
         val inferred = v.notes.contains("Tax not shown")
-        if (inferred && v.lines.size == 1 && v.value > 0) {
+        // a line with an HSN already has its rate from the item (Gemini or the HSN list): leave it
+        if (inferred && v.lines.size == 1 && v.value > 0 && !Regex("^\\d{4,8}$").matches(v.lines[0].hsn)) {
             val l = v.lines[0]
             val r = nearRate(rate)
             val base = r2((v.value - v.other) / (1 + r / 100))

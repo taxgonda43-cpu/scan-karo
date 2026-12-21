@@ -399,6 +399,7 @@ class GstActivity : AppCompatActivity() {
     private fun queue(invs: List<Gst.Inv>) {
         if (invs.isEmpty()) { toast("No invoices were found"); return }
         geminiDone = false
+        hsnAsked = false
         r1 = Gst.load(this)
         val own = r1.gstin.uppercase()
         val skipped = mutableListOf<String>()
@@ -443,6 +444,7 @@ class GstActivity : AppCompatActivity() {
      * Sirf jisme kuch kami ho, uski check screen khulti hai.
      */
     private var geminiDone = false
+    private var hsnAsked = false
 
     private fun proceed(invs: List<Gst.Inv>, skipped: List<String>) {
         r1 = Gst.load(this)
@@ -485,6 +487,19 @@ class GstActivity : AppCompatActivity() {
         invs.forEach { v ->
             Hsn.fill(v, v.text, mem, r1)
             Gst.applyDefaults(v, r1.defaultHsn, r1.defaultRate, r1.gstin)
+        }
+        // items whose HSN is still unknown: ask Gemini once, by item name
+        if (!hsnAsked && Gemini.hasKey(this)) {
+            val names = invs.flatMap { it.lines }.filter { !Regex("^\\d{4,8}$").matches(it.hsn) && it.desc.isNotBlank() }
+                .map { it.desc.trim() }.distinct().take(60)
+            if (names.isNotEmpty()) {
+                hsnAsked = true
+                work("Finding HSN codes with Gemini…", { runCatching { Gemini.hsnFor(this, names) }.getOrNull() ?: emptyMap() }) { found ->
+                    invs.forEach { Hsn.applyAi(it, found) }
+                    proceed(invs, skipped)
+                }
+                return
+            }
         }
         var auto = 0
         var replaced = 0

@@ -152,6 +152,7 @@ class InvoiceActivity : AppCompatActivity() {
         row.addView(button("Calculate tax") { autoTax() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         form.addView(row)
         form.addView(button("Recalculate from invoice value") { fixFromValue() })
+        form.addView(button("Find HSN with Gemini") { findHsn() })
 
         val scroll = ScrollView(this).apply { addView(form) }
         val bottom = LinearLayout(this).apply {
@@ -242,6 +243,46 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
                 }.onFailure { e ->
                     AlertDialog.Builder(this).setMessage(e.message ?: "Gemini could not read this bill")
                         .setPositiveButton("OK", null).show()
+                }
+            }
+        }.start()
+    }
+
+    /** Asks Gemini for HSN and rate of items that have a name but no HSN */
+    private fun findHsn() {
+        if (!Gemini.hasKey(this)) {
+            AlertDialog.Builder(this).setMessage("Set up the Gemini key first (GSTR-1 screen → green line).")
+                .setPositiveButton("OK", null).show(); return
+        }
+        val todo = lineViews.filter { !Regex("^\\d{4,8}$").matches(it.hsn.text.toString().trim()) && it.desc.text.isNotBlank() }
+        if (todo.isEmpty()) {
+            AlertDialog.Builder(this).setMessage("Every item already has an HSN code, or has no name to look up.")
+                .setPositiveButton("OK", null).show(); return
+        }
+        val dlg = AlertDialog.Builder(this).setMessage("Finding HSN codes with Gemini…").setCancelable(false).show()
+        val names = todo.map { it.desc.text.toString().trim() }
+        Thread {
+            val r = runCatching { Gemini.hsnFor(this, names) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                dlg.dismiss()
+                r.onSuccess { found ->
+                    var n = 0
+                    var rateChanged = false
+                    for (lv in todo) {
+                        val (h, rate) = found[lv.desc.text.toString().trim()] ?: continue
+                        lv.hsn.setText(h)
+                        val i = Gst.RATES.indexOfFirst { it == Gst.nearRate(rate) }
+                        if (i >= 0 && i != lv.rt.selectedItemPosition) { lv.rt.setSelection(i); rateChanged = true }
+                        n++
+                    }
+                    AlertDialog.Builder(this).setMessage(
+                        if (n == 0) "Gemini could not tell the HSN for these items. Please enter it yourself."
+                        else "HSN filled for $n item(s). Please check it." +
+                            if (rateChanged) "\n\nThe GST rate changed. Tap \"Recalculate from invoice value\" so the taxable value and tax match the bill total." else ""
+                    ).setPositiveButton("OK", null).show()
+                }.onFailure { e ->
+                    AlertDialog.Builder(this).setMessage(e.message ?: "Gemini could not answer").setPositiveButton("OK", null).show()
                 }
             }
         }.start()

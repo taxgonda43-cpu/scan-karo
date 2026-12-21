@@ -115,17 +115,46 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
 
     /** Sends one bill photo, returns the JSON reply. Waits and retries briefly on the per-minute limit. */
     fun read(c: Context, image: File): JSONObject {
+        val img = Base64.encodeToString(image.readBytes(), Base64.NO_WRAP)
+        return ask(c, JSONArray()
+            .put(JSONObject().put("text", PROMPT.trim()))
+            .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img))))
+    }
+
+    /**
+     * HSN and GST rate for item names the app could not place. One request for all names.
+     * Returns name → (hsn, rate); names Gemini is unsure about are left out.
+     */
+    fun hsnFor(c: Context, names: List<String>): Map<String, Pair<String, Double>> {
+        if (names.isEmpty()) return emptyMap()
+        val prompt = """
+For each item below sold in India, give its HSN code (4 digits) and the GST rate in force today (rates changed on 22 September 2025: slabs are 0, 5, 18 and 40 percent). Item names may be brands or model numbers; work out what the product is.
+Reply with ONLY this JSON: {"items":[{"name":"<exactly as given>","hsn":"","gst_rate":0}]}
+Leave hsn empty if you are not sure what the item is.
+Items:
+""".trim() + "\n" + names.joinToString("\n") { "- $it" }
+        val o = ask(c, JSONArray().put(JSONObject().put("text", prompt)))
+        val arr = o.optJSONArray("items") ?: return emptyMap()
+        val out = HashMap<String, Pair<String, Double>>()
+        for (i in 0 until arr.length()) {
+            val j = arr.getJSONObject(i)
+            val h = j.optString("hsn").filter { it.isDigit() }.take(8)
+            val r = j.optString("gst_rate").replace("%", "").trim().toDoubleOrNull() ?: continue
+            if (h.length >= 4) out[j.optString("name").trim()] = h to r
+        }
+        return out
+    }
+
+    /** One request with model rotation; returns the JSON in the reply */
+    private fun ask(c: Context, parts: JSONArray): JSONObject {
         val key = key(c)
         if (key.isBlank()) throw Error("No Gemini key", badKey = true)
-        val img = Base64.encodeToString(image.readBytes(), Base64.NO_WRAP)
         fun body(model: String): String {
             val cfg = JSONObject().put("temperature", 0)
             // Gemma does not take the JSON switch; the prompt already asks for JSON only
             if (!model.contains("gemma")) cfg.put("responseMimeType", "application/json")
             return JSONObject()
-                .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray()
-                    .put(JSONObject().put("text", PROMPT.trim()))
-                    .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img))))))
+                .put("contents", JSONArray().put(JSONObject().put("parts", parts)))
                 .put("generationConfig", cfg)
                 .toString()
         }
