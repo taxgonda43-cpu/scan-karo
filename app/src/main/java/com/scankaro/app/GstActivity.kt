@@ -450,9 +450,11 @@ class GstActivity : AppCompatActivity() {
         val hard = invs.filter { it.src.isNotBlank() && File(it.src).exists() && it.notes.isNotBlank() }
         if (!geminiDone && hard.isNotEmpty() && Gemini.hasKey(this)) {
             geminiDone = true
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             work("Reading handwritten bills with Gemini…", { p ->
                 var ok = 0
                 var stop: String? = null
+                val fails = LinkedHashMap<String, Int>()
                 for ((i, v) in hard.withIndex()) {
                     p("Reading bill ${i + 1} of ${hard.size} with Gemini…")
                     try {
@@ -460,13 +462,18 @@ class GstActivity : AppCompatActivity() {
                         ok++
                     } catch (e: Gemini.Error) {
                         if (e.limit || e.badKey || e.net) { stop = e.message; break }
-                    } catch (e: Exception) { }
+                        fails.merge(e.message ?: "Unknown error", 1, Int::plus)
+                    } catch (e: Exception) {
+                        fails.merge("${e.javaClass.simpleName}: ${e.message?.take(100) ?: ""}", 1, Int::plus)
+                    }
                 }
-                ok to stop
+                val why = (listOfNotNull(stop) + fails.map { (m, n) -> "$m ($n bill${if (n > 1) "s" else ""})" }).joinToString("\n\n")
+                ok to why.ifBlank { null }
             }) { (ok, stop) ->
+                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 if (stop != null) AlertDialog.Builder(this)
                     .setTitle("Gemini")
-                    .setMessage("Gemini read $ok of ${hard.size} bill(s).\n\n$stop\n\nThe rest can be read with the \"Read with Claude / Gemini\" buttons on each invoice.")
+                    .setMessage("Gemini read $ok of ${hard.size} bill(s).\n\n$stop\n\nKeep Scan Karo open on screen while Gemini reads. The rest can be read with the \"Read with Claude / Gemini\" buttons on each invoice.")
                     .setPositiveButton("OK") { _, _ -> proceed(invs, skipped) }
                     .setCancelable(false).show()
                 else proceed(invs, skipped)

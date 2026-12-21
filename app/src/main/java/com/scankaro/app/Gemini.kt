@@ -114,9 +114,14 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
             .toString()
         var m = model(c, key)
         var attempt = 0
+        var netTries = 0
         while (true) {
             val (code, text) = try { http("POST", BASE + m + ":generateContent", key, body) }
-                catch (e: Exception) { throw netError(e) }
+                catch (e: Exception) {
+                    // mobile networks drop long requests now and then: try again twice
+                    if (netTries < 2) { netTries++; Thread.sleep(3000L); continue }
+                    throw netError(e)
+                }
             if (code == 404 && attempt == 0) { m = model(c, key, refresh = true); attempt++; continue }
             if (code == 429 && attempt < 3 && !text.contains("PerDay", true)) {
                 // per-minute limit: wait and try again
@@ -125,7 +130,9 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
             check(code, text)
             val parts = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)
                 ?.optJSONObject("content")?.optJSONArray("parts") ?: throw Error("Gemini gave no reply for this bill")
-            val reply = (0 until parts.length()).joinToString("") { parts.getJSONObject(it).optString("text") }
+            // skip "thinking" parts, keep only the answer
+            val reply = (0 until parts.length()).map { parts.getJSONObject(it) }
+                .filterNot { it.optBoolean("thought", false) }.joinToString("") { it.optString("text") }
             val a = reply.indexOf('{'); val b = reply.lastIndexOf('}')
             if (a < 0 || b <= a) throw Error("Gemini reply could not be understood")
             return JSONObject(reply.substring(a, b + 1))
