@@ -110,7 +110,9 @@ object Gst {
         /** Bill image shown on the review screen: a file path, or "pdf:<path>#<page>" */
         var src: String = "",
         /** "" = sale invoice; warna credit note / debit note / challan (R1 me nahi jodte) */
-        var kind: String = ""
+        var kind: String = "",
+        /** Bill ka padha hua text (sirf padhte waqt, save nahi hota) — HSN dhoondhne ke liye */
+        var text: String = ""
     ) {
         fun isB2B(own: String) = gstinOk(buyer) && !buyer.equals(own, true)
         fun txval() = lines.sumOf { it.txval }
@@ -307,7 +309,7 @@ object Gst {
     fun parse(text: String, own: String, defaultRate: Double = 18.0): Inv {
         val t = text.replace(Regex("₹|Rs\\.?|INR"), " ").replace('\t', ' ')
         val lines = t.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
-        val inv = Inv()
+        val inv = Inv(text = t)
         val notes = mutableListOf<String>()
         val ownU = own.uppercase()
 

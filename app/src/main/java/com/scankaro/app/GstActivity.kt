@@ -331,7 +331,6 @@ class GstActivity : AppCompatActivity() {
      */
     private fun queue(invs: List<Gst.Inv>) {
         if (invs.isEmpty()) { toast("No invoices were found"); return }
-        askedRate = false
         r1 = Gst.load(this)
         val own = r1.gstin.uppercase()
         val skipped = mutableListOf<String>()
@@ -377,14 +376,12 @@ class GstActivity : AppCompatActivity() {
      */
     private fun proceed(invs: List<Gst.Inv>, skipped: List<String>) {
         r1 = Gst.load(this)
-        val noHsn = invs.count { v -> v.lines.any { !Regex("^\\d{4,8}$").matches(it.hsn) } }
-        val noTax = invs.count { it.notes.contains("Tax not shown") }
-        if (!askedRate && ((noHsn > 0 && r1.defaultHsn.isBlank()) || noTax > 0)) {
-            askedRate = true
-            askDefaults(noHsn, noTax) { proceed(invs, skipped) }
-            return
+        // HSN aur rate khud: item ke naam se, seekhe hue se, ya bill ke text se — koi sawaal nahi
+        val mem = Hsn.memory(this, r1.gstin)
+        invs.forEach { v ->
+            Hsn.fill(v, v.text, mem, r1)
+            Gst.applyDefaults(v, r1.defaultHsn, r1.defaultRate, r1.gstin)
         }
-        invs.forEach { Gst.applyDefaults(it, r1.defaultHsn, r1.defaultRate, r1.gstin) }
         var auto = 0
         var replaced = 0
         var fixed = 0
@@ -419,41 +416,6 @@ class GstActivity : AppCompatActivity() {
                 .setCancelable(false)
                 .show()
         } else next()
-    }
-
-    /** Defaults are asked once per batch; later batches use the saved values */
-    private var askedRate = false
-
-    /** Asked for bills that do not show HSN or tax (handwritten bills): this client's HSN and GST rate */
-    private fun askDefaults(noHsn: Int, noTax: Int, done: () -> Unit) {
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
-        box.addView(TextView(this).apply {
-            text = listOfNotNull(
-                if (noHsn > 0) "$noHsn invoice(s) do not show an HSN/SAC code." else null,
-                if (noTax > 0) "$noTax invoice(s) show only a total, with no tax. The tax will be worked out from the total (tax-inclusive)." else null
-            ).joinToString("\n") + "\n\nEnter this client's usual values. They are saved for this client and can be changed on each invoice."
-        })
-        fun input(label: String, v: String, type: Int): EditText {
-            box.addView(TextView(this).apply { text = label; textSize = 12f; alpha = 0.75f; setPadding(0, dp(10), 0, 0) })
-            return EditText(this).apply { setText(v); isSingleLine = true; inputType = type }.also { box.addView(it) }
-        }
-        val hsn = input("HSN / SAC", r1.defaultHsn, InputType.TYPE_CLASS_NUMBER)
-        val r = r1.defaultRate
-        val rate = input("GST rate %", if (r % 1.0 == 0.0) r.toInt().toString() else r.toString(),
-            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
-        AlertDialog.Builder(this)
-            .setTitle("Details missing on the bills")
-            .setView(box)
-            .setPositiveButton("Apply") { _, _ ->
-                r1 = Gst.load(this)
-                r1.defaultHsn = hsn.text.toString().replace(Regex("\\D"), "").take(8)
-                rate.text.toString().toDoubleOrNull()?.let { r1.defaultRate = Gst.nearRate(it) }
-                Gst.save(this, r1)
-                done()
-            }
-            .setNegativeButton("Fill on each invoice") { _, _ -> done() }
-            .setCancelable(false)
-            .show()
     }
 
     private var lastDate = ""
@@ -495,6 +457,7 @@ class GstActivity : AppCompatActivity() {
         if (code == Activity.RESULT_OK && data != null) {
             val v = Gst.Inv.from(JSONObject(data.getStringExtra(InvoiceActivity.EXTRA_INV) ?: "{}"))
             if (Gst.dateOk(v.idt)) lastDate = v.idt
+            Hsn.learn(this, r1.gstin.ifBlank { v.seller }, v.lines)
             if (index >= 0 && index < r1.invs.size) {
                 r1.invs[index] = v
             } else if (addInv(v)) {

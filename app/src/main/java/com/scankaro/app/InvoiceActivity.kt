@@ -49,6 +49,7 @@ class InvoiceActivity : AppCompatActivity() {
     }
 
     private var index = -1
+    private val hsnMem by lazy { Hsn.memory(this, own) }
     private var own = ""
     private var calcNote = ""
     private var otherLabel = ""
@@ -257,10 +258,12 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         val arr = o.optJSONArray("items") ?: org.json.JSONArray()
         val lines = (0 until arr.length()).map { arr.getJSONObject(it) }.map { j ->
             val r = numOf(j, "gst_rate_percent")
+            val g = Hsn.guess(j.optString("description", ""), hsnMem)
             Gst.Line(
-                hsn = j.optString("hsn", "").filter { it.isDigit() }.ifEmpty { oldHsn },
+                hsn = j.optString("hsn", "").filter { it.isDigit() }
+                    .ifEmpty { g?.hsn ?: oldHsn },
                 desc = j.optString("description", "").take(60),
-                qty = numOf(j, "qty"), rt = if (r > 0) Gst.nearRate(r) else oldRate,
+                qty = numOf(j, "qty"), rt = if (r > 0) Gst.nearRate(r) else g?.rt ?: oldRate,
                 txval = numOf(j, "taxable_value"),
                 iamt = numOf(j, "igst"), camt = numOf(j, "cgst"), samt = numOf(j, "sgst")
             )
@@ -391,6 +394,15 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         lv.ig = field(r4, "IGST", fmt(l.iamt), decimal = true, weight = true)
         lv.cs = field(r4, "Cess", fmt(l.csamt), decimal = true, weight = true)
         card.addView(r4)
+        // naam likhte hi HSN aur rate khud (jab tak HSN khaali ho ya hum ne hi bhara ho)
+        var autoHsn = l.hsn.isBlank()
+        lv.hsn.doAfterTextChanged { if (lv.hsn.hasFocus()) autoHsn = false }
+        lv.desc.doAfterTextChanged { e ->
+            if (!autoHsn) return@doAfterTextChanged
+            val g = Hsn.guess(e?.toString() ?: "", hsnMem) ?: return@doAfterTextChanged
+            lv.hsn.setText(g.hsn)
+            Gst.RATES.indexOfFirst { it == Gst.nearRate(g.rt) }.takeIf { it >= 0 }?.let { lv.rt.setSelection(it) }
+        }
         lineViews += lv
         linesBox.addView(card, LinearLayout.LayoutParams(MATCH, WRAP).apply { setMargins(0, dp(6), 0, dp(6)) })
     }
