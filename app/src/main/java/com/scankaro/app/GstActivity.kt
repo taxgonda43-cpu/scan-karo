@@ -483,6 +483,8 @@ class GstActivity : AppCompatActivity() {
             return
         }
         // HSN aur rate khud: item ke naam se, seekhe hue se, ya bill ke text se — koi sawaal nahi
+        // missing or misread dates: from the neighbouring invoice numbers of the same batch
+        Gst.fillDates(invs)
         val mem = Hsn.memory(this, r1.gstin)
         invs.forEach { v ->
             Hsn.fill(v, v.text, mem, r1)

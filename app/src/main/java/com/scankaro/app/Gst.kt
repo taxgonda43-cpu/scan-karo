@@ -340,6 +340,47 @@ object Gst {
         return if (dateOk(out)) out else null
     }
 
+    /**
+     * Bills of one PDF / batch run in number order, so their dates do too.
+     * A date that is far from the rest is treated as misread; a missing date is taken from the
+     * neighbouring invoice numbers (same date before and after → that date, else the previous one).
+     * Each filled date is noted on the invoice for checking.
+     */
+    fun fillDates(invs: List<Inv>) {
+        fun day(d: String) = d.substring(6).toInt() * 372 + d.substring(3, 5).toInt() * 31 + d.substring(0, 2).toInt()
+        fun parts(n: String): Pair<String, Long>? = Regex("^(.*?)(\\d+)$").find(n.trim())?.let { it.groupValues[1].uppercase() to (it.groupValues[2].takeLast(12).toLongOrNull() ?: return null) }
+        fun note(v: Inv, s: String) { v.notes = (v.notes.split(" • ").filter { it.isNotBlank() } + s).joinToString(" • ") }
+
+        val dated = invs.filter { plausibleDate(it.idt) }
+        if (dated.size >= 3) {
+            val days = dated.map { day(it.idt) }.sorted()
+            val median = days[days.size / 2]
+            for (v in dated) if (kotlin.math.abs(day(v.idt) - median) > 90) {
+                note(v, "Date read as ${v.idt} does not match the other bills")
+                v.idt = ""
+            }
+        }
+        val good = invs.filter { plausibleDate(it.idt) }
+        if (good.isEmpty()) return
+        val common = good.groupingBy { it.idt }.eachCount().maxByOrNull { it.value }?.key
+        for (v in invs) {
+            if (plausibleDate(v.idt)) continue
+            val p = parts(v.inum)
+            val same = if (p == null) emptyList() else good.mapNotNull { g -> parts(g.inum)?.takeIf { it.first == p.first }?.let { it.second to g } }
+            val prev = p?.let { same.filter { it.first < p.second }.maxByOrNull { it.first }?.second }
+            val next = p?.let { same.filter { it.first > p.second }.minByOrNull { it.first }?.second }
+            val (d, from) = when {
+                prev != null && next != null && prev.idt == next.idt -> prev.idt to "invoices ${prev.inum} and ${next.inum}"
+                prev != null -> prev.idt to "invoice ${prev.inum}"
+                next != null -> next.idt to "invoice ${next.inum}"
+                common != null -> common to "most bills in this batch"
+                else -> continue
+            }
+            v.idt = d
+            note(v, "Date not readable on the bill: taken as $d from $from, please check")
+        }
+    }
+
     /** A valid date within the last three years or next year; anything else is treated as unread */
     fun plausibleDate(d: String): Boolean {
         if (!dateOk(d)) return false
