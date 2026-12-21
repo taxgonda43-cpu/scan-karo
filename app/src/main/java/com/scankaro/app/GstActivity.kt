@@ -206,6 +206,20 @@ class GstActivity : AppCompatActivity() {
         else "Handwritten bills: set up free Gemini auto-read  ›"
     }
 
+    private fun testGemini() {
+        work("Checking the key with Google…", { runCatching { Gemini.test(this) } }) { r ->
+            r.onSuccess { m ->
+                AlertDialog.Builder(this).setTitle("Gemini is working")
+                    .setMessage("Key is valid. Model: ${m.removePrefix("models/")}")
+                    .setPositiveButton("OK", null).show()
+            }.onFailure { e ->
+                AlertDialog.Builder(this).setTitle("Gemini is not working yet")
+                    .setMessage(e.message ?: e.javaClass.simpleName)
+                    .setPositiveButton("OK", null).show()
+            }
+        }
+    }
+
     private fun geminiKeyDialog() {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
         box.addView(TextView(this).apply {
@@ -222,10 +236,10 @@ class GstActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Gemini key")
             .setView(box)
-            .setPositiveButton("Save") { _, _ ->
+            .setPositiveButton("Save & test") { _, _ ->
                 Gemini.setKey(this, et.text.toString())
-                toast(if (Gemini.hasKey(this)) "Gemini key saved" else "Gemini key removed")
                 showGemini()
+                if (Gemini.hasKey(this)) testGemini() else toast("Gemini key removed")
             }
             .setNeutralButton("Get key") { _, _ ->
                 try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))) } catch (e: Exception) { }
@@ -445,7 +459,7 @@ class GstActivity : AppCompatActivity() {
                         Gst.mergeAi(v, Gemini.read(this, File(v.src)), r1.gstin)
                         ok++
                     } catch (e: Gemini.Error) {
-                        if (e.limit || e.badKey || e.message == "No internet connection") { stop = e.message; break }
+                        if (e.limit || e.badKey || e.net) { stop = e.message; break }
                     } catch (e: Exception) { }
                 }
                 ok to stop

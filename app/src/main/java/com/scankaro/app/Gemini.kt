@@ -15,7 +15,7 @@ import java.net.URL
 object Gemini {
     private const val BASE = "https://generativelanguage.googleapis.com/v1beta/"
 
-    class Error(msg: String, val limit: Boolean = false, val badKey: Boolean = false) : Exception(msg)
+    class Error(msg: String, val limit: Boolean = false, val badKey: Boolean = false, val net: Boolean = false) : Exception(msg)
 
     const val PROMPT = """
 Read this Indian GST invoice image (it may be handwritten, Hindi or English). Reply with ONLY this JSON:
@@ -45,11 +45,32 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         return code to text
     }
 
+    /** Network failure, with the actual reason so it can be fixed */
+    private fun netError(e: Exception): Error {
+        val why = when (e) {
+            is java.net.UnknownHostException -> "Could not reach Google (generativelanguage.googleapis.com). Check internet, or turn off any ad-blocker / Private DNS / VPN."
+            is java.net.SocketTimeoutException -> "Google took too long to answer. Try again."
+            is javax.net.ssl.SSLException -> "Secure connection to Google failed (${e.message?.take(80)}). Check the phone's date and time."
+            is SecurityException -> "Scan Karo is not allowed to use the internet on this phone. Allow it in Settings → Apps → Scan Karo → Mobile data & Wi-Fi."
+            else -> "Connection problem: ${e.javaClass.simpleName} ${e.message?.take(100) ?: ""}"
+        }
+        return Error(why, net = true)
+    }
+
+    /** Checks the key with Google: returns the model that will be used */
+    fun test(c: Context): String = model(c, key(c), refresh = true)
+
     /** Picks a current Flash model available to this key (model names change over time) */
     private fun model(c: Context, key: String, refresh: Boolean = false): String {
         if (!refresh) prefs(c).getString("model", null)?.let { return it }
+        return try { listModel(c, key) } catch (e: Error) {
+            if (e.net || e.badKey || e.limit) throw e else "models/gemini-flash-latest"
+        }
+    }
+
+    private fun listModel(c: Context, key: String): String {
         val (code, text) = try { http("GET", BASE + "models?pageSize=200", key, null) }
-            catch (e: Exception) { throw Error("No internet connection") }
+            catch (e: Exception) { throw netError(e) }
         check(code, text)
         val arr = JSONObject(text).optJSONArray("models") ?: JSONArray()
         val names = (0 until arr.length()).map { arr.getJSONObject(it) }
@@ -95,7 +116,7 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         var attempt = 0
         while (true) {
             val (code, text) = try { http("POST", BASE + m + ":generateContent", key, body) }
-                catch (e: Exception) { throw Error("No internet connection") }
+                catch (e: Exception) { throw netError(e) }
             if (code == 404 && attempt == 0) { m = model(c, key, refresh = true); attempt++; continue }
             if (code == 429 && attempt < 3 && !text.contains("PerDay", true)) {
                 // per-minute limit: wait and try again
