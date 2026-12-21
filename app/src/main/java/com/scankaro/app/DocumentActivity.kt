@@ -160,20 +160,33 @@ class DocumentActivity : BaseActivity() {
             try { oldPfd?.close() } catch (_: Exception) {}
             oldCopy?.delete()
             val copy = File(cacheDir, "view_${System.nanoTime()}.pdf")
+            var locked = false
+            fun tryOpen(f: File) = try {
+                val p = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
+                try {
+                    val r = PdfRenderer(p)
+                    val rs = (0 until r.pageCount).map { i ->
+                        val page = r.openPage(i)
+                        val ratio = page.height.toFloat() / page.width
+                        page.close()
+                        ratio
+                    }
+                    Triple(p, r, rs)
+                } catch (e: Exception) { p.close(); null }
+            } catch (e: Exception) { null }
             val result = try {
                 file.copyTo(copy, overwrite = true)
-                val p = ParcelFileDescriptor.open(copy, ParcelFileDescriptor.MODE_READ_ONLY)
-                val r = PdfRenderer(p)
-                val rs = (0 until r.pageCount).map { i ->
-                    val page = r.openPage(i)
-                    val ratio = page.height.toFloat() / page.width
-                    page.close()
-                    ratio
-                }
-                Triple(p, r, rs)
-            } catch (e: Exception) {
-                null
-            }
+                tryOpen(copy) ?: try {
+                    // Repairs PDFs the phone's viewer rejects (owner-only restrictions, damaged structure)
+                    com.tom_roush.pdfbox.pdmodel.PDDocument.load(file).use { d ->
+                        if (d.isEncrypted) d.isAllSecurityToBeRemoved = true
+                        d.save(copy)
+                    }
+                    tryOpen(copy)
+                } catch (e: com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException) {
+                    locked = true; null
+                } catch (e: Exception) { null }
+            } catch (e: Exception) { null }
             runOnUiThread {
                 if (gen != generation || isDestroyed) {
                     result?.let { renderExec.execute { it.second.close(); it.first.close(); copy.delete() } }
@@ -182,8 +195,11 @@ class DocumentActivity : BaseActivity() {
                 if (result == null) {
                     copy.delete()
                     ratios = emptyList()
-                    empty.text = "This PDF is password protected.\nUse More → Remove password to view its pages."
+                    empty.text = if (locked) "This PDF is password protected.\nTap here to enter the password."
+                    else "This PDF could not be displayed.\nTry More → Open with…"
                     empty.visibility = View.VISIBLE
+                    empty.setOnClickListener(if (locked) View.OnClickListener { askPassword() } else null)
+                    if (locked) askPassword()
                     infoView.text = Store.sizeText(file.length())
                 } else {
                     pfd = result.first
@@ -194,6 +210,20 @@ class DocumentActivity : BaseActivity() {
                     infoView.text = "${ratios.size} page${if (ratios.size == 1) "" else "s"} · ${Store.sizeText(file.length())}"
                 }
                 (grid.adapter as BaseAdapter).notifyDataSetChanged()
+            }
+        }
+    }
+
+    /** Unlocks a password-protected PDF (e.g. ITR acknowledgements) and keeps the unlocked copy */
+    private fun askPassword() {
+        askText(
+            "Password protected PDF",
+            "Password (ITR: PAN in small letters + DOB ddmmyyyy)",
+            password = true
+        ) { pw ->
+            work("Unlocking…", { replaceInPlace(file) { out -> PdfOps.unlock(file, pw, out) } }) {
+                toast("Unlocked. Scan Karo's copy is now saved without a password.")
+                onDocsChanged()
             }
         }
     }

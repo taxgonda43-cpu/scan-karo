@@ -40,7 +40,8 @@ class OpenActivity : AppCompatActivity() {
                 val tmp = File(cacheDir, "open_${System.nanoTime()}")
                 if (!Store.copyUriTo(this, uri, tmp)) error("The file could not be opened")
                 val base = name.substringBeforeLast('.')
-                val ext = sniff(tmp)
+                val mime = contentResolver.getType(uri) ?: ""
+                val ext = sniff(tmp) ?: if (name.endsWith(".pdf", true) || mime.contains("pdf")) "pdf" else null
                 if (ext == null) {
                     // Excel/Word 97-2003, or HTML/XML "spreadsheets" saved as .xls by banks and portals
                     val converted = try { LegacyOffice.convert(this, tmp, base) } finally { tmp.delete() }
@@ -67,9 +68,10 @@ class OpenActivity : AppCompatActivity() {
 
     /** Returns pdf, docx or xlsx by looking inside the file */
     private fun sniff(f: File): String? {
-        val head = ByteArray(8)
-        val n = f.inputStream().use { it.read(head) }
-        if (n >= 4 && head[0] == '%'.code.toByte() && head[1] == 'P'.code.toByte() && head[2] == 'D'.code.toByte() && head[3] == 'F'.code.toByte()) return "pdf"
+        val head = ByteArray(1024)
+        val n = f.inputStream().use { it.read(head) }.coerceAtLeast(0)
+        // the PDF header may appear anywhere in the first 1 KB (some portals add bytes before it)
+        if (String(head, 0, n, Charsets.ISO_8859_1).contains("%PDF")) return "pdf"
         if (n >= 2 && head[0] == 'P'.code.toByte() && head[1] == 'K'.code.toByte()) {
             return try {
                 ZipFile(f).use { z ->
