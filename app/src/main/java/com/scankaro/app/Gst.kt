@@ -306,7 +306,10 @@ object Gst {
     private fun num(s: String) = s.replace(",", "").toDoubleOrNull() ?: 0.0
 
     fun normDate(v0: String): String {
-        val v = v0.trim()
+        // Hindi / other digits → 0-9, any separators allowed ("1 11 2026", "1/11/26", "01.11.2026", "01112026")
+        val v1 = v0.map { ch -> if (Character.isDigit(ch)) ('0' + Character.getNumericValue(ch)) else ch }.joinToString("").trim()
+        looseDate(v1)?.let { return it }
+        val v = v1
         Regex("^(\\d{1,2})[-/. ](\\d{1,2})[-/. ](\\d{2,4})").find(v)?.let { m ->
             val (d, mo, y) = m.destructured
             return d.padStart(2, '0') + "-" + mo.padStart(2, '0') + "-" + (if (y.length == 2) "20$y" else y)
@@ -321,6 +324,20 @@ object Gst {
             return "${it.groupValues[3]}-${it.groupValues[2]}-${it.groupValues[1]}"
         }
         return v
+    }
+
+    private fun looseDate(v: String): String? {
+        if (v.any { it.isLetter() }) return null
+        val g = Regex("\\d+").findAll(v).map { it.value }.toList()
+        val (d, m, y) = when {
+            g.size == 3 && g[0].length <= 2 && g[1].length <= 2 && (g[2].length == 2 || g[2].length == 4) -> Triple(g[0], g[1], g[2])
+            g.size == 3 && g[0].length == 4 -> Triple(g[2], g[1], g[0])
+            g.size == 1 && g[0].length == 8 -> Triple(g[0].substring(0, 2), g[0].substring(2, 4), g[0].substring(4))
+            g.size == 1 && g[0].length == 6 -> Triple(g[0].substring(0, 2), g[0].substring(2, 4), g[0].substring(4))
+            else -> return null
+        }
+        val out = d.padStart(2, '0') + "-" + m.padStart(2, '0') + "-" + (if (y.length == 2) "20$y" else y)
+        return if (dateOk(out)) out else null
     }
 
     /** A valid date within the last three years or next year; anything else is treated as unread */

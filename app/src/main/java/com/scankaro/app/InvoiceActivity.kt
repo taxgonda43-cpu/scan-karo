@@ -116,7 +116,7 @@ class InvoiceActivity : AppCompatActivity() {
         buyer = field(form, "Recipient GSTIN (leave blank for unregistered / B2C)", inv.buyer, caps = true)
         party = field(form, "Recipient name (for your reference only)", inv.party)
         inum = field(form, "Invoice number", inv.inum)
-        idt = field(form, "Invoice date (dd-mm-yyyy)", inv.idt)
+        idt = field(form, "Invoice date (dd-mm-yyyy · 1 11 26 also works)", inv.idt)
         val last = intent.getStringExtra(EXTRA_LASTDATE) ?: ""
         if (inv.idt.isBlank() && last.isNotBlank()) {
             form.addView(button("Use previous invoice date: $last") { idt.setText(last) })
