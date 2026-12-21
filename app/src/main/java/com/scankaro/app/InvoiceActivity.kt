@@ -186,6 +186,20 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
      * The user taps Send, copies the reply and comes back: the reply is filled in automatically.
      */
     private fun askAi(pkg: String) {
+        val name = if (pkg == CLAUDE) "Claude" else "Gemini"
+        AlertDialog.Builder(this)
+            .setTitle("Read with $name")
+            .setMessage(
+                "1. $name will open with the bill photo attached.\n\n" +
+                "2. Long-press the message box and tap Paste. This pastes the reading instructions (already copied). Then Send.\n\n" +
+                "3. When the reply comes, tap Copy under it and come back here. The form fills by itself."
+            )
+            .setPositiveButton("Open $name") { _, _ -> openAi(pkg) }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun openAi(pkg: String) {
         val f = java.io.File(billSrc)
         val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cm.setPrimaryClip(android.content.ClipData.newPlainText("Scan Karo prompt", aiPrompt))
@@ -209,9 +223,7 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
             return
         }
         waitingForAi = true
-        android.widget.Toast.makeText(this,
-            "In $name: if the instructions are not already typed, long-press the message box and Paste. Send, then copy the reply and come back.",
-            android.widget.Toast.LENGTH_LONG).show()
+        android.widget.Toast.makeText(this, "Long-press the message box → Paste → Send", android.widget.Toast.LENGTH_LONG).show()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -224,8 +236,10 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val t = cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
         val a = t.indexOf('{'); val b = t.lastIndexOf('}')
-        val json = if (a >= 0 && b > a) try { JSONObject(t.substring(a, b + 1)) } catch (e: Exception) { null } else null
-        if (json == null || !(json.has("invoice_no") || json.has("items")) || t == aiPrompt) {
+        val json = (if (a >= 0 && b > a) try { JSONObject(t.substring(a, b + 1)) } catch (e: Exception) { null } else null)
+            ?.takeIf { it.has("invoice_no") || it.has("items") }
+            ?: if (t != aiPrompt) proseReply(t) else null
+        if (json == null || t == aiPrompt) {
             if (manual) AlertDialog.Builder(this)
                 .setMessage("No reply found. In Claude or Gemini, copy the whole reply (the part that starts with { ), then come back and tap Paste again.")
                 .setPositiveButton("OK", null).show()
@@ -239,6 +253,39 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
             .setTitle("Filled from the reply")
             .setMessage("Please compare with the bill photo before saving. AI can misread handwriting.")
             .setPositiveButton("OK", null).show()
+    }
+
+    /**
+     * The reply was written in words instead of JSON (instructions not pasted):
+     * picks out GSTIN, invoice number, date, items and total.
+     */
+    private fun proseReply(t0: String): JSONObject? {
+        val t = t0.replace("*", "")
+        val money = "₹?\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)"
+        fun amt(s: String) = s.replace(",", "").toDoubleOrNull() ?: 0.0
+        val gs = Gst.findGstins(t)
+        val sellerG = Regex("(?:seller|supplier|from)[^\\n]{0,20}?gstin[^A-Z0-9\\n]*([0-9A-Z]{15})", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1)
+            ?: gs.firstOrNull()
+        val buyerG = gs.firstOrNull { it != sellerG && Regex("(?:buyer|recipient|party|customer)[^\\n]{0,25}?$it", RegexOption.IGNORE_CASE).containsMatchIn(t) } ?: ""
+        val inum = Regex("invoice\\s*(?:no|number)\\.?[^:\\n]{0,12}:\\s*([A-Za-z0-9/\\-]{1,16})", RegexOption.IGNORE_CASE).find(t)?.groupValues?.get(1) ?: ""
+        val date = Regex(Gst.DATE_RX).findAll(t).map { Gst.normDate(it.groupValues[1]) }.firstOrNull { Gst.dateOk(it) } ?: ""
+        val items = org.json.JSONArray()
+        for (l in t.lines()) {
+            val m = Regex("item\\s*\\d+\\s*[:.\\-]\\s*(.+)", RegexOption.IGNORE_CASE).find(l) ?: continue
+            val body = m.groupValues[1]
+            val price = Regex("₹\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)").findAll(body).lastOrNull()?.groupValues?.get(1) ?: continue
+            val qty = Regex("\\b(\\d+)\\s*(?:pc|pcs|nos|no|piece|qty|unit)", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1)?.toDouble() ?: 0.0
+            val hsn = Regex("hsn[^0-9\\n]{0,6}(\\d{4,8})", RegexOption.IGNORE_CASE).find(body)?.groupValues?.get(1) ?: ""
+            items.put(JSONObject().put("description", body.substringBefore(",").substringBefore("(").trim())
+                .put("qty", qty).put("taxable_value", amt(price)).put("hsn", hsn))
+        }
+        val total = Regex("(?:grand\\s*total|invoice\\s*total|total\\s*amount|total)[^0-9₹\\n]{0,12}$money", RegexOption.IGNORE_CASE)
+            .findAll(t).lastOrNull()?.groupValues?.get(1)?.let(::amt) ?: 0.0
+        val tax = Regex("\\b(cgst|sgst|igst)\\b[^\\n]{0,20}?₹\\s*[1-9]", RegexOption.IGNORE_CASE).containsMatchIn(t)
+        if (inum.isEmpty() && items.length() == 0 && total == 0.0) return null
+        return JSONObject().put("supplier_gstin", sellerG ?: "").put("recipient_gstin", buyerG)
+            .put("invoice_no", inum).put("invoice_date", date).put("items", items)
+            .put("invoice_total", total).put("tax_shown_on_bill", tax)
     }
 
     private fun fillFromAi(o: JSONObject) {

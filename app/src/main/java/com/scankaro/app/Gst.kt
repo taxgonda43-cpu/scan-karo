@@ -205,7 +205,7 @@ object Gst {
     // ---------------- Bill padhna ----------------
 
     private val MONEY = Regex("(?:\\d{1,3}(?:,\\d{2,3})+|\\d+)\\.\\d{2}\\b")
-    private const val DATE_RX = "(\\d{1,2}[-/. ](?:\\d{1,2}|[A-Za-z]{3,9})[-/. ,]+\\d{2,4})"
+    const val DATE_RX = "(\\d{1,2}[-/. ](?:\\d{1,2}|[A-Za-z]{3,9})[-/. ,]+\\d{2,4})"
     private val IC = setOf(RegexOption.IGNORE_CASE)
 
     /**
