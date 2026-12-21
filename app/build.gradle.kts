@@ -11,8 +11,8 @@ android {
         applicationId = "com.scankaro.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 30
-        versionName = "7.6"
+        versionCode = 31
+        versionName = "7.7"
     }
 
     buildTypes {

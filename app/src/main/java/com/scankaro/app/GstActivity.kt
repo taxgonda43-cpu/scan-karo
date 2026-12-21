@@ -446,10 +446,10 @@ class GstActivity : AppCompatActivity() {
     private var geminiDone = false
     private var hsnAsked = false
 
-    private fun proceed(invs: List<Gst.Inv>, skipped: List<String>) {
+    private fun proceed(invs0: List<Gst.Inv>, skipped0: List<String>) {
         r1 = Gst.load(this)
         // Bills the phone could not read (handwritten): read the photo with Gemini, if a key is set
-        val hard = invs.filter { it.src.isNotBlank() && File(it.src).exists() && it.notes.isNotBlank() }
+        val hard = invs0.filter { it.src.isNotBlank() && File(it.src).exists() && it.notes.isNotBlank() }
         if (!geminiDone && hard.isNotEmpty() && Gemini.hasKey(this)) {
             geminiDone = true
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -476,15 +476,18 @@ class GstActivity : AppCompatActivity() {
                 if (stop != null) AlertDialog.Builder(this)
                     .setTitle("Gemini")
                     .setMessage("Gemini read $ok of ${hard.size} bill(s).\n\n$stop\n\nKeep Scan Karo open on screen while Gemini reads. The rest can be read with the \"Read with Claude / Gemini\" buttons on each invoice.")
-                    .setPositiveButton("OK") { _, _ -> proceed(invs, skipped) }
+                    .setPositiveButton("OK") { _, _ -> proceed(invs0, skipped0) }
                     .setCancelable(false).show()
-                else proceed(invs, skipped)
+                else proceed(invs0, skipped0)
             }
             return
         }
         // HSN aur rate khud: item ke naam se, seekhe hue se, ya bill ke text se — koi sawaal nahi
         // missing or misread dates: from the neighbouring invoice numbers of the same batch
-        Gst.fillDates(invs)
+        // checks across the whole batch: same supplier, number series, duplicates, dates in number order
+        val extra = mutableListOf<String>()
+        val invs = Gst.batchChecks(invs0, r1.gstin, extra)
+        val skipped = skipped0 + extra
         val mem = Hsn.memory(this, r1.gstin)
         invs.forEach { v ->
             Hsn.fill(v, v.text, mem, r1)

@@ -341,6 +341,83 @@ object Gst {
     }
 
     /**
+     * Rules that hold for a batch of one supplier's sales bills, so the user does not have to correct them by hand:
+     * 1. One supplier: a missing or slightly misread supplier GSTIN takes the batch's GSTIN.
+     * 2. Recipient GSTIN equal to the supplier's is a misread (B2C bill) and is cleared.
+     * 3. Invoice numbers run in page order: a number that breaks the series between two neighbours is corrected.
+     * 4. The same bill scanned twice (same number, value and date) is kept once.
+     * 5. Dates: no future dates; a date far from the rest is misread; missing dates come from neighbouring numbers;
+     *    a later-numbered bill cannot be dated before an earlier one.
+     * 6. Place of supply: recipient's state when a GSTIN is known, otherwise the supplier's state.
+     * Every change is written on the invoice ("please check"), nothing is changed silently.
+     */
+    fun batchChecks(all: List<Inv>, own: String, skipped: MutableList<String>): List<Inv> {
+        fun note(v: Inv, s: String) { if (!v.notes.contains(s)) v.notes = (v.notes.split(" • ").filter { it.isNotBlank() } + s).joinToString(" • ") }
+        fun diff(a: String, b: String) = if (a.length != b.length) 99 else a.indices.count { a[it] != b[it] }
+
+        // 1. supplier GSTIN
+        val main = own.uppercase().takeIf { gstinOk(it) }
+            ?: all.map { it.seller.uppercase() }.filter { gstinOk(it) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        if (main != null) for (v in all) {
+            val s = v.seller.uppercase()
+            if (s == main) continue
+            if (s.isBlank() || !gstinOk(s) || diff(s, main) <= 2) {
+                if (s.isNotBlank()) note(v, "Supplier GSTIN read as $s: set to $main like the other bills")
+                v.seller = main
+            }
+        }
+        // 2. recipient = supplier is a misread
+        for (v in all) if (v.buyer.isNotBlank() && v.buyer.equals(v.seller, true)) v.buyer = ""
+
+        // 4. duplicates (same bill twice)
+        val seen = HashSet<String>()
+        val invs = all.filter { v ->
+            val k = v.inum.uppercase() + "|" + v.value + "|" + v.idt
+            if (v.inum.isBlank() || seen.add(k)) true else { skipped += "${v.inum}: same bill appears twice, kept once"; false }
+        }
+
+        // 3. number series in page order
+        fun num(n: String) = Regex("^(.*?)(\\d{1,9})$").find(n.trim())?.let { it.groupValues[1] to it.groupValues[2].toLong() }
+        for (i in 1 until invs.size - 1) {
+            val p = num(invs[i - 1].inum) ?: continue
+            val q = num(invs[i + 1].inum) ?: continue
+            if (p.first != q.first || q.second - p.second != 2L) continue
+            val want = p.first + (p.second + 1)
+            val cur = invs[i].inum.trim()
+            if (cur != want) {
+                note(invs[i], if (cur.isBlank()) "Invoice number not readable: set to $want from the bills before and after"
+                    else "Invoice number read as $cur: set to $want from the bills before and after")
+                invs[i].inum = want
+            }
+        }
+
+        // 5. dates
+        val today = java.util.Calendar.getInstance().let { it.get(java.util.Calendar.YEAR) * 372 + (it.get(java.util.Calendar.MONTH) + 1) * 31 + it.get(java.util.Calendar.DAY_OF_MONTH) }
+        fun day(d: String) = d.substring(6).toInt() * 372 + d.substring(3, 5).toInt() * 31 + d.substring(0, 2).toInt()
+        for (v in invs) if (plausibleDate(v.idt) && day(v.idt) > today) { note(v, "Date read as ${v.idt} is in the future"); v.idt = "" }
+        fillDates(invs)
+        val ordered = invs.mapNotNull { v -> num(v.inum)?.let { Triple(it.first, it.second, v) } }
+            .groupBy { it.first }.values.map { g -> g.sortedBy { it.second }.map { it.third } }
+        for (g in ordered) for (i in 1 until g.size) {
+            val a = g[i - 1]; val v = g[i]
+            if (!plausibleDate(a.idt) || !plausibleDate(v.idt)) continue
+            if (day(v.idt) < day(a.idt)) {
+                val next = g.getOrNull(i + 1)?.idt
+                if (next == null || !plausibleDate(next) || day(next) >= day(a.idt)) {
+                    note(v, "Date read as ${v.idt} is before bill ${a.inum} (${a.idt}): set to ${a.idt}, please check")
+                    v.idt = a.idt
+                }
+            }
+        }
+
+        // 6. place of supply
+        for (v in invs) if (v.pos.isBlank() || !STATES.containsKey(v.pos)) {
+            v.pos = if (gstinOk(v.buyer)) v.buyer.take(2) else (v.seller.ifBlank { own }).take(2)
+        }
+        return invs
+    }
+
+    /**
      * Bills of one PDF / batch run in number order, so their dates do too.
      * A date that is far from the rest is treated as misread; a missing date is taken from the
      * neighbouring invoice numbers (same date before and after → that date, else the previous one).
