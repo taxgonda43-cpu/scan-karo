@@ -93,7 +93,7 @@ class InvoiceActivity : AppCompatActivity() {
             billSrc = inv.src
             val ai = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             ai.addView(button("Read with Claude") { askAi(CLAUDE) }, LinearLayout.LayoutParams(0, WRAP, 1f))
-            ai.addView(button("Read with Gemini") { askAi(GEMINI) }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            ai.addView(button("Read with Gemini") { if (Gemini.hasKey(this)) geminiDirect() else askAi(GEMINI) }, LinearLayout.LayoutParams(0, WRAP, 1f))
             form.addView(ai)
             form.addView(button("Paste reply from Claude / Gemini") { pasteAi(true) })
         }
@@ -224,6 +224,27 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         }
         waitingForAi = true
         android.widget.Toast.makeText(this, "Long-press the message box → Paste → Send", android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    /** With a Gemini key: read the photo directly, no app switching */
+    private fun geminiDirect() {
+        val dlg = AlertDialog.Builder(this).setMessage("Reading the bill with Gemini…").setCancelable(false).show()
+        Thread {
+            val r = runCatching { Gemini.read(this, java.io.File(billSrc)) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                dlg.dismiss()
+                r.onSuccess { o ->
+                    fillFromAi(o)
+                    AlertDialog.Builder(this).setTitle("Filled by Gemini")
+                        .setMessage("Please compare with the bill photo before saving. AI can misread handwriting.")
+                        .setPositiveButton("OK", null).show()
+                }.onFailure { e ->
+                    AlertDialog.Builder(this).setMessage(e.message ?: "Gemini could not read this bill")
+                        .setPositiveButton("OK", null).show()
+                }
+            }
+        }.start()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

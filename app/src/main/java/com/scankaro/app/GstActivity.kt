@@ -123,6 +123,14 @@ class GstActivity : AppCompatActivity() {
         src.addView(btn("PDF") { choosePdf() }, LinearLayout.LayoutParams(0, WRAP, 1f))
         src.addView(btn("Manual") { edit(Gst.Inv(seller = r1.gstin, pos = r1.gstin.take(2)), -1, 0) }, LinearLayout.LayoutParams(0, WRAP, 1f))
         root.addView(src)
+        geminiLine = TextView(this).apply {
+            textSize = 13f
+            setPadding(dp(14), dp(2), dp(14), dp(6))
+            setTextColor(android.graphics.Color.parseColor("#19BC9C"))
+            setOnClickListener { geminiKeyDialog() }
+        }
+        root.addView(geminiLine)
+        showGemini()
 
         summary = TextView(this).apply {
             setTypeface(null, Typeface.BOLD)
@@ -179,6 +187,51 @@ class GstActivity : AppCompatActivity() {
         r1 = Gst.load(this)
         if (gstinEt.text.toString().trim().uppercase() != r1.gstin) gstinEt.setText(r1.gstin)
         refresh()
+    }
+
+    override fun onCreateOptionsMenu(menu: android.view.Menu): Boolean {
+        menu.add(0, 1, 0, "Gemini key (auto-read handwritten bills)")
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: android.view.MenuItem): Boolean {
+        if (item.itemId == 1) { geminiKeyDialog(); return true }
+        return super.onOptionsItemSelected(item)
+    }
+
+    private lateinit var geminiLine: TextView
+
+    private fun showGemini() {
+        geminiLine.text = if (Gemini.hasKey(this)) "Handwritten bills: auto-read with Gemini is ON  ·  change key"
+        else "Handwritten bills: set up free Gemini auto-read  ›"
+    }
+
+    private fun geminiKeyDialog() {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        box.addView(TextView(this).apply {
+            text = "With a Gemini API key, bills the phone cannot read (handwritten) are read automatically.\n\n" +
+                "Get a free key: open aistudio.google.com/apikey, sign in with Google, tap Create API key, copy it and paste below.\n\n" +
+                "Free keys have a daily limit, and Google may use what is sent on the free tier to improve its products."
+        })
+        val et = EditText(this).apply {
+            hint = "Paste key here"
+            setText(Gemini.key(this@GstActivity))
+            isSingleLine = true
+        }
+        box.addView(et)
+        AlertDialog.Builder(this)
+            .setTitle("Gemini key")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                Gemini.setKey(this, et.text.toString())
+                toast(if (Gemini.hasKey(this)) "Gemini key saved" else "Gemini key removed")
+                showGemini()
+            }
+            .setNeutralButton("Get key") { _, _ ->
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))) } catch (e: Exception) { }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showMonth() {
@@ -331,6 +384,7 @@ class GstActivity : AppCompatActivity() {
      */
     private fun queue(invs: List<Gst.Inv>) {
         if (invs.isEmpty()) { toast("No invoices were found"); return }
+        geminiDone = false
         r1 = Gst.load(this)
         val own = r1.gstin.uppercase()
         val skipped = mutableListOf<String>()
@@ -374,8 +428,37 @@ class GstActivity : AppCompatActivity() {
      * Jo bill poora aur sahi padha gaya (GSTIN, number, date, HSN, tax sab mel khaate) wo seedha jud jaata hai.
      * Sirf jisme kuch kami ho, uski check screen khulti hai.
      */
+    private var geminiDone = false
+
     private fun proceed(invs: List<Gst.Inv>, skipped: List<String>) {
         r1 = Gst.load(this)
+        // Bills the phone could not read (handwritten): read the photo with Gemini, if a key is set
+        val hard = invs.filter { it.src.isNotBlank() && File(it.src).exists() && it.notes.isNotBlank() }
+        if (!geminiDone && hard.isNotEmpty() && Gemini.hasKey(this)) {
+            geminiDone = true
+            work("Reading handwritten bills with Gemini…", { p ->
+                var ok = 0
+                var stop: String? = null
+                for ((i, v) in hard.withIndex()) {
+                    p("Reading bill ${i + 1} of ${hard.size} with Gemini…")
+                    try {
+                        Gst.mergeAi(v, Gemini.read(this, File(v.src)), r1.gstin)
+                        ok++
+                    } catch (e: Gemini.Error) {
+                        if (e.limit || e.badKey || e.message == "No internet connection") { stop = e.message; break }
+                    } catch (e: Exception) { }
+                }
+                ok to stop
+            }) { (ok, stop) ->
+                if (stop != null) AlertDialog.Builder(this)
+                    .setTitle("Gemini")
+                    .setMessage("Gemini read $ok of ${hard.size} bill(s).\n\n$stop\n\nThe rest can be read with the \"Read with Claude / Gemini\" buttons on each invoice.")
+                    .setPositiveButton("OK") { _, _ -> proceed(invs, skipped) }
+                    .setCancelable(false).show()
+                else proceed(invs, skipped)
+            }
+            return
+        }
         // HSN aur rate khud: item ke naam se, seekhe hue se, ya bill ke text se — koi sawaal nahi
         val mem = Hsn.memory(this, r1.gstin)
         invs.forEach { v ->

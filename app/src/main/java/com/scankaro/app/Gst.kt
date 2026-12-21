@@ -229,6 +229,59 @@ object Gst {
             .joinToString(" • ")
     }
 
+    /** Fills an invoice from a Gemini/Claude JSON reply (fields left empty in the reply keep what was read offline) */
+    fun mergeAi(v: Inv, o: org.json.JSONObject, own: String) {
+        fun str(k: String) = o.optString(k, "").trim().takeIf { it.isNotEmpty() && it != "null" }
+        fun numOf(j: org.json.JSONObject, k: String) =
+            j.optString(k, "").replace(",", "").replace("₹", "").trim().toDoubleOrNull() ?: 0.0
+        str("supplier_gstin")?.uppercase()?.replace(" ", "")?.takeIf { gstinOk(it) }?.let { v.seller = it }
+        str("recipient_gstin")?.uppercase()?.replace(" ", "")?.takeIf { gstinOk(it) }?.let { v.buyer = it }
+        str("recipient_name")?.let { v.party = it.take(40) }
+        str("invoice_no")?.takeIf { Regex("^[A-Za-z0-9/-]{1,16}$").matches(it) }?.let { v.inum = it }
+        str("invoice_date")?.let { normDate(it) }?.takeIf { dateOk(it) }?.let { v.idt = it }
+        val home = own.ifEmpty { v.seller }.take(2)
+        str("place_of_supply_state_code")?.filter { it.isDigit() }?.padStart(2, '0')?.takeIf { STATES.containsKey(it) }?.let { v.pos = it }
+        if (v.pos.isBlank()) v.pos = if (v.buyer.length == 15) v.buyer.take(2) else home
+        val oldHsn = v.lines.firstOrNull()?.hsn ?: ""
+        val oldRate = v.lines.firstOrNull()?.rt ?: 18.0
+        val arr = o.optJSONArray("items") ?: org.json.JSONArray()
+        val lines = (0 until arr.length()).map { arr.getJSONObject(it) }.map { j ->
+            val r = numOf(j, "gst_rate_percent")
+            Line(
+                hsn = j.optString("hsn", "").filter { it.isDigit() }.take(8).ifEmpty { oldHsn },
+                desc = j.optString("description", "").trim().take(60),
+                qty = numOf(j, "qty"), rt = if (r > 0) nearRate(r) else oldRate,
+                txval = numOf(j, "taxable_value"),
+                iamt = numOf(j, "igst"), camt = numOf(j, "cgst"), samt = numOf(j, "sgst")
+            )
+        }.filter { it.txval > 0 || it.desc.isNotBlank() }
+        val total = numOf(o, "invoice_total")
+        val other = numOf(o, "other_charges")
+        if (lines.isNotEmpty()) { v.lines.clear(); v.lines.addAll(lines) }
+        if (total > 0) v.value = r2(total)
+        v.other = r2(other)
+        val intra = v.pos == home
+        fun setTax(l: Line) {
+            val t = r2(l.txval * l.rt / 100)
+            if (intra) { l.camt = r2(t / 2); l.samt = r2(t - r2(t / 2)); l.iamt = 0.0 } else { l.iamt = t; l.camt = 0.0; l.samt = 0.0 }
+        }
+        val taxShown = o.optBoolean("tax_shown_on_bill", true)
+        if (!taxShown && total > 0 && v.lines.isNotEmpty()) {
+            // only a total on the bill: it is tax-inclusive, shared over items by their amounts
+            val base = total - other
+            val w = v.lines.map { maxOf(it.txval, 0.0) }
+            val wSum = w.sum()
+            v.lines.forEachIndexed { i, l ->
+                val share = if (wSum > 0) base * w[i] / wSum else base / v.lines.size
+                l.txval = r2(share / (1 + l.rt / 100)); setTax(l)
+            }
+        } else v.lines.filter { it.iamt + it.camt + it.samt == 0.0 && it.txval > 0 }.forEach(::setTax)
+        if (v.value == 0.0) v.value = r2(v.txval() + v.tax() + v.other)
+        v.calc = ""
+        v.notes = "Read by Gemini from the photo: please compare with the bill before saving" +
+            if (!taxShown) " • Tax not shown on the bill: worked out from the total (tax-inclusive), check the rate" else ""
+    }
+
     /** Total written by hand: OCR often reads 0 as o/O and 1 as l/I/| */
     fun handTotal(lines: List<String>): Double? {
         fun amount(s: String): Double? = Regex("[0-9oOlI|,.]{3,}").findAll(s)
