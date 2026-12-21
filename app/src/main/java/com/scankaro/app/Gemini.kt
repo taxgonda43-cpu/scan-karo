@@ -57,34 +57,40 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         return Error(why, net = true)
     }
 
-    /** Checks the key with Google: returns the model that will be used */
-    fun test(c: Context): String = model(c, key(c), refresh = true)
+    /** Checks the key with Google: returns the models that will be used */
+    fun test(c: Context): String = models(c, key(c), refresh = true).joinToString(", ")
 
-    /** Picks a current Flash model available to this key (model names change over time) */
-    private fun model(c: Context, key: String, refresh: Boolean = false): String {
-        if (!refresh) prefs(c).getString("model", null)?.let { return it }
-        return try { listModel(c, key) } catch (e: Error) {
-            if (e.net || e.badKey || e.limit) throw e else "models/gemini-flash-latest"
-        }
+    /** When each model may be used again (free limits are per model) */
+    private val coolUntil = HashMap<String, Long>()
+
+    /**
+     * Flash models available to this key, best first. Free limits are counted per model,
+     * so when one is busy or used up the next one is tried.
+     */
+    private fun models(c: Context, key: String, refresh: Boolean = false): List<String> {
+        if (!refresh) prefs(c).getString("models", null)?.split(",")?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }?.let { return it }
+        val list = try { listModels(key) } catch (e: Error) {
+            if (e.net || e.badKey) throw e
+            emptyList()
+        }.ifEmpty { listOf("models/gemini-flash-latest", "models/gemini-flash-lite-latest") }
+        prefs(c).edit().putString("models", list.joinToString(",")).apply()
+        return list
     }
 
-    private fun listModel(c: Context, key: String): String {
+    private fun listModels(key: String): List<String> {
         val (code, text) = try { http("GET", BASE + "models?pageSize=200", key, null) }
             catch (e: Exception) { throw netError(e) }
         check(code, text)
         val arr = JSONObject(text).optJSONArray("models") ?: JSONArray()
         val names = (0 until arr.length()).map { arr.getJSONObject(it) }
-            .filter { m ->
-                val methods = m.optJSONArray("supportedGenerationMethods")?.toString() ?: ""
-                methods.contains("generateContent")
-            }.map { it.optString("name") }
-        val skip = Regex("image|tts|audio|live|embed|thinking|exp|preview|lite|robotics|computer", RegexOption.IGNORE_CASE)
-        val pick = names.firstOrNull { it.endsWith("flash-latest") }
-            ?: names.filter { it.contains("flash") && !skip.containsMatchIn(it) }.maxByOrNull { versionOf(it) }
-            ?: names.firstOrNull { it.contains("flash") }
-            ?: throw Error("No suitable Gemini model is available for this key")
-        prefs(c).edit().putString("model", pick).apply()
-        return pick
+            .filter { m -> (m.optJSONArray("supportedGenerationMethods")?.toString() ?: "").contains("generateContent") }
+            .map { it.optString("name") }
+            .filter { it.contains("flash") && !Regex("image|tts|audio|live|embed|robotics|computer|exp", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        fun rank(n: String) = (if (n.contains("preview")) 2 else 0) + (if (n.contains("lite")) 1 else 0)
+        val latest = names.filter { it.endsWith("-latest") }.sortedBy { rank(it) }
+        val versioned = names.filterNot { it.endsWith("-latest") }
+            .sortedWith(compareBy<String> { rank(it) }.thenByDescending { versionOf(it) })
+        return (latest + versioned).distinct().take(8)
     }
 
     private fun versionOf(name: String): Double =
@@ -112,20 +118,45 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
                 .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img))))))
             .put("generationConfig", JSONObject().put("temperature", 0).put("responseMimeType", "application/json"))
             .toString()
-        var m = model(c, key)
-        var attempt = 0
+        var list = models(c, key)
+        var refreshed = false
         var netTries = 0
+        var busy = 0
+        var lastErr: Error? = null
         while (true) {
+            val now = System.currentTimeMillis()
+            val m = list.firstOrNull { (coolUntil[it] ?: 0L) <= now }
+            if (m == null) {
+                // every model is resting: wait if it is short, otherwise give up for now
+                val next = list.minOf { coolUntil[it] ?: 0L }
+                if (next - now <= 65000L) { Thread.sleep(maxOf(1000L, next - now)); continue }
+                throw lastErr ?: Error("Gemini free limit reached for today. Try again later (it resets at about 1:30 PM India time).", limit = true)
+            }
             val (code, text) = try { http("POST", BASE + m + ":generateContent", key, body) }
                 catch (e: Exception) {
                     // mobile networks drop long requests now and then: try again twice
                     if (netTries < 2) { netTries++; Thread.sleep(3000L); continue }
                     throw netError(e)
                 }
-            if (code == 404 && attempt == 0) { m = model(c, key, refresh = true); attempt++; continue }
-            if (code == 429 && attempt < 3 && !text.contains("PerDay", true)) {
-                // per-minute limit: wait and try again
-                Thread.sleep(20000L); attempt++; continue
+            when {
+                code == 404 -> {
+                    // model retired: refresh the list once, otherwise skip it
+                    if (!refreshed) { refreshed = true; list = models(c, key, refresh = true) }
+                    coolUntil[m] = Long.MAX_VALUE; continue
+                }
+                code == 429 -> {
+                    val perDay = text.contains("PerDay", true)
+                    val wait = Regex("\"retryDelay\"\\s*:\\s*\"(\\d+)").find(text)?.groupValues?.get(1)?.toLongOrNull()
+                    coolUntil[m] = now + if (perDay) 6 * 3600_000L else ((wait ?: 30L) + 2) * 1000L
+                    lastErr = Error("Gemini free limit reached for today on all models. Try again later (it resets at about 1:30 PM India time).", limit = true)
+                    continue
+                }
+                code == 503 || code == 500 -> {
+                    // model overloaded: rest it briefly and use another one
+                    coolUntil[m] = now + 60_000L
+                    if (++busy > list.size * 2) throw Error("Gemini is busy right now (high demand). Try again in a few minutes.", limit = true)
+                    continue
+                }
             }
             check(code, text)
             val parts = JSONObject(text).optJSONArray("candidates")?.optJSONObject(0)

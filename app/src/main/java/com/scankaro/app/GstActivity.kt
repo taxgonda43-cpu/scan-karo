@@ -210,7 +210,7 @@ class GstActivity : AppCompatActivity() {
         work("Checking the key with Google…", { runCatching { Gemini.test(this) } }) { r ->
             r.onSuccess { m ->
                 AlertDialog.Builder(this).setTitle("Gemini is working")
-                    .setMessage("Key is valid. Model: ${m.removePrefix("models/")}")
+                    .setMessage("Key is valid. Models: ${m.replace("models/", "")}")
                     .setPositiveButton("OK", null).show()
             }.onFailure { e ->
                 AlertDialog.Builder(this).setTitle("Gemini is not working yet")
