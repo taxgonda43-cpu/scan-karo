@@ -253,15 +253,29 @@ class GstActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun imageText(u: Uri): String {
-        val bmp = Store.loadBitmap(this, u, 2500) ?: return ""
+    /** Keeps a small copy of a bill page, shown on the review screen */
+    private fun keepPage(bmp: android.graphics.Bitmap): String = try {
+        val dir = File(filesDir, "gstsrc").apply { mkdirs() }
+        // keep only the last few hundred pages
+        dir.listFiles()?.sortedBy { it.lastModified() }?.dropLast(400)?.forEach { it.delete() }
+        val f = File(dir, "p${System.currentTimeMillis()}_${(0..99999).random()}.jpg")
+        val w = minOf(bmp.width, 1400)
+        val s = if (w == bmp.width) bmp else android.graphics.Bitmap.createScaledBitmap(bmp, w, bmp.height * w / bmp.width, true)
+        f.outputStream().use { s.compress(android.graphics.Bitmap.CompressFormat.JPEG, 72, it) }
+        if (s !== bmp) s.recycle()
+        f.path
+    } catch (e: Exception) { "" }
+
+    private fun imageText(u: Uri): Pair<String, String> {
+        val bmp = Store.loadBitmap(this, u, 2500) ?: return "" to ""
         val t = Ocr.rows(Ocr.recognize(bmp)).joinToString("\n")
+        val src = keepPage(bmp)
         bmp.recycle()
-        return t
+        return t to src
     }
 
     /** Saaf (digital) PDF ka text seedha, scan wali PDF ko photo ki tarah padhta hai */
-    private fun pdfTexts(f: File, p: (String) -> Unit): List<String> {
+    private fun pdfTexts(f: File, p: (String) -> Unit): List<Pair<String, String>> {
         val digital = try {
             PDDocument.load(f).use { d ->
                 (1..d.numberOfPages).map { n ->
@@ -275,25 +289,26 @@ class GstActivity : AppCompatActivity() {
         } catch (e: Exception) {
             emptyList()
         }
-        if (digital.isNotEmpty() && digital.sumOf { it.count { c -> !c.isWhitespace() } } > 80 * digital.size) return digital
+        if (digital.isNotEmpty() && digital.sumOf { it.count { c -> !c.isWhitespace() } } > 80 * digital.size) return digital.map { it to "" }
         return Store.open(f) { r ->
             (0 until minOf(r.pageCount, 50)).map { i ->
                 p("Reading page ${i + 1} of ${r.pageCount}…")
                 val bmp = Store.renderPage(r, i, 2000)
                 val t = Ocr.rows(Ocr.recognize(bmp)).joinToString("\n")
+                val src = keepPage(bmp)
                 bmp.recycle()
-                t
+                t to src
             }
         }
     }
 
     private fun readImages(uris: List<Uri>) {
         work("Reading invoices…", { p ->
-            val texts = uris.mapIndexed { i, u ->
+            val pages = uris.mapIndexed { i, u ->
                 p("Reading page ${i + 1} of ${uris.size}…")
                 imageText(u)
             }
-            Gst.parsePages(texts, r1.gstin)
+            Gst.parsePages(pages.map { it.first }, r1.gstin, pages.map { it.second }, r1.defaultRate)
         }) { queue(it) }
     }
 
@@ -304,8 +319,8 @@ class GstActivity : AppCompatActivity() {
         work("Reading invoices…", { p ->
             files.flatMapIndexed { i, f ->
                 p("Reading file ${i + 1} of ${files.size}…")
-                val texts = if (f.extension.equals("pdf", true)) pdfTexts(f, p) else listOf(imageText(Uri.fromFile(f)))
-                Gst.parsePages(texts, r1.gstin)
+                val pages = if (f.extension.equals("pdf", true)) pdfTexts(f, p) else listOf(imageText(Uri.fromFile(f)))
+                Gst.parsePages(pages.map { it.first }, r1.gstin, pages.map { it.second }, r1.defaultRate)
             }
         }) { queue(it) }
     }
@@ -316,6 +331,7 @@ class GstActivity : AppCompatActivity() {
      */
     private fun queue(invs: List<Gst.Inv>) {
         if (invs.isEmpty()) { toast("No invoices were found"); return }
+        askedRate = false
         r1 = Gst.load(this)
         val own = r1.gstin.uppercase()
         val skipped = mutableListOf<String>()
@@ -361,6 +377,14 @@ class GstActivity : AppCompatActivity() {
      */
     private fun proceed(invs: List<Gst.Inv>, skipped: List<String>) {
         r1 = Gst.load(this)
+        val noHsn = invs.count { v -> v.lines.any { !Regex("^\\d{4,8}$").matches(it.hsn) } }
+        val noTax = invs.count { it.notes.contains("Tax not shown") }
+        if (!askedRate && ((noHsn > 0 && r1.defaultHsn.isBlank()) || noTax > 0)) {
+            askedRate = true
+            askDefaults(noHsn, noTax) { proceed(invs, skipped) }
+            return
+        }
+        invs.forEach { Gst.applyDefaults(it, r1.defaultHsn, r1.defaultRate, r1.gstin) }
         var auto = 0
         var replaced = 0
         var fixed = 0
@@ -397,6 +421,43 @@ class GstActivity : AppCompatActivity() {
         } else next()
     }
 
+    /** Defaults are asked once per batch; later batches use the saved values */
+    private var askedRate = false
+
+    /** Asked for bills that do not show HSN or tax (handwritten bills): this client's HSN and GST rate */
+    private fun askDefaults(noHsn: Int, noTax: Int, done: () -> Unit) {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(22), dp(8), dp(22), 0) }
+        box.addView(TextView(this).apply {
+            text = listOfNotNull(
+                if (noHsn > 0) "$noHsn invoice(s) do not show an HSN/SAC code." else null,
+                if (noTax > 0) "$noTax invoice(s) show only a total, with no tax. The tax will be worked out from the total (tax-inclusive)." else null
+            ).joinToString("\n") + "\n\nEnter this client's usual values. They are saved for this client and can be changed on each invoice."
+        })
+        fun input(label: String, v: String, type: Int): EditText {
+            box.addView(TextView(this).apply { text = label; textSize = 12f; alpha = 0.75f; setPadding(0, dp(10), 0, 0) })
+            return EditText(this).apply { setText(v); isSingleLine = true; inputType = type }.also { box.addView(it) }
+        }
+        val hsn = input("HSN / SAC", r1.defaultHsn, InputType.TYPE_CLASS_NUMBER)
+        val r = r1.defaultRate
+        val rate = input("GST rate %", if (r % 1.0 == 0.0) r.toInt().toString() else r.toString(),
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+        AlertDialog.Builder(this)
+            .setTitle("Details missing on the bills")
+            .setView(box)
+            .setPositiveButton("Apply") { _, _ ->
+                r1 = Gst.load(this)
+                r1.defaultHsn = hsn.text.toString().replace(Regex("\\D"), "").take(8)
+                rate.text.toString().toDoubleOrNull()?.let { r1.defaultRate = Gst.nearRate(it) }
+                Gst.save(this, r1)
+                done()
+            }
+            .setNegativeButton("Fill on each invoice") { _, _ -> done() }
+            .setCancelable(false)
+            .show()
+    }
+
+    private var lastDate = ""
+
     /** true = is number ka bill pehle se tha aur badla gaya */
     private fun addInv(v: Gst.Inv): Boolean {
         val dup = r1.invs.indexOfFirst { it.inum.isNotBlank() && it.inum.equals(v.inum, true) }
@@ -424,6 +485,7 @@ class GstActivity : AppCompatActivity() {
                 .putExtra(InvoiceActivity.EXTRA_INDEX, index)
                 .putExtra(InvoiceActivity.EXTRA_OWN, r1.gstin)
                 .putExtra(InvoiceActivity.EXTRA_LEFT, left)
+                .putExtra(InvoiceActivity.EXTRA_LASTDATE, lastDate)
         )
     }
 
@@ -432,6 +494,7 @@ class GstActivity : AppCompatActivity() {
         val index = data?.getIntExtra(InvoiceActivity.EXTRA_INDEX, -1) ?: -1
         if (code == Activity.RESULT_OK && data != null) {
             val v = Gst.Inv.from(JSONObject(data.getStringExtra(InvoiceActivity.EXTRA_INV) ?: "{}"))
+            if (Gst.dateOk(v.idt)) lastDate = v.idt
             if (index >= 0 && index < r1.invs.size) {
                 r1.invs[index] = v
             } else if (addInv(v)) {

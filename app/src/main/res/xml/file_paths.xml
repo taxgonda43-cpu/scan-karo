@@ -2,4 +2,5 @@
 <paths>
     <files-path name="scans" path="scans/" />
     <cache-path name="shared" path="shared/" />
+    <files-path name="bills" path="gstsrc/" />
 </paths>

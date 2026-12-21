@@ -30,6 +30,7 @@ class InvoiceActivity : AppCompatActivity() {
         const val EXTRA_INDEX = "index"
         const val EXTRA_OWN = "own"
         const val EXTRA_LEFT = "left"
+        const val EXTRA_LASTDATE = "lastdate"
         private const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
         private const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     }
@@ -86,9 +87,10 @@ class InvoiceActivity : AppCompatActivity() {
         }
         form.addView(calcView)
         showCalc()
+        billImage(inv.src)?.let { form.addView(it) }
         if (inv.notes.isNotBlank()) {
             form.addView(TextView(this).apply {
-                text = "Missing details: " + inv.notes + ". Please complete them below."
+                text = "Please check: " + inv.notes + "."
                 setTextColor(Color.parseColor("#F0C050"))
                 setPadding(0, 0, 0, dp(8))
             })
@@ -106,6 +108,10 @@ class InvoiceActivity : AppCompatActivity() {
         party = field(form, "Recipient name (for your reference only)", inv.party)
         inum = field(form, "Invoice number", inv.inum)
         idt = field(form, "Invoice date (dd-mm-yyyy)", inv.idt)
+        val last = intent.getStringExtra(EXTRA_LASTDATE) ?: ""
+        if (inv.idt.isBlank() && last.isNotBlank()) {
+            form.addView(button("Use previous invoice date: $last") { idt.setText(last) })
+        }
         pos = field(form, "Place of supply — state code (e.g. 09 for Uttar Pradesh)", inv.pos, number = true)
         posName = TextView(this).apply { setPadding(dp(4), 0, 0, dp(6)); textSize = 13f }
         form.addView(posName)
@@ -151,6 +157,27 @@ class InvoiceActivity : AppCompatActivity() {
         root.addView(bottom)
         setContentView(root)
         refreshKind()
+    }
+
+    /** The bill itself, so handwritten details can be typed in without leaving this screen; tap to enlarge */
+    private fun billImage(src: String): View? {
+        val f = java.io.File(src)
+        if (src.isBlank() || !f.exists()) return null
+        val bmp = android.graphics.BitmapFactory.decodeFile(f.path) ?: return null
+        val img = android.widget.ImageView(this).apply {
+            setImageBitmap(bmp)
+            adjustViewBounds = true
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            setPadding(0, 0, 0, dp(10))
+            // tap: open the bill full screen (zoom with the photo viewer)
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(Store.uriFor(this@InvoiceActivity, f), "image/jpeg")
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                } catch (e: Exception) { }
+            }
+        }
+        return img
     }
 
     private fun showCalc() {

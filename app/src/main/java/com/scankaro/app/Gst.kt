@@ -107,6 +107,8 @@ object Gst {
         var other: Double = 0.0,
         var otherLabel: String = "",
         var rcm: Boolean = false,
+        /** Bill image shown on the review screen: a file path, or "pdf:<path>#<page>" */
+        var src: String = "",
         /** "" = sale invoice; warna credit note / debit note / challan (R1 me nahi jodte) */
         var kind: String = ""
     ) {
@@ -115,7 +117,7 @@ object Gst {
         fun tax() = lines.sumOf { it.tax() }
 
         fun toJson(): JSONObject = JSONObject().put("seller", seller).put("buyer", buyer).put("party", party)
-            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes).put("calc", calc).put("other", other).put("otherLabel", otherLabel).put("rcm", rcm)
+            .put("inum", inum).put("idt", idt).put("pos", pos).put("value", value).put("notes", notes).put("calc", calc).put("other", other).put("otherLabel", otherLabel).put("rcm", rcm).put("src", src)
             .put("lines", JSONArray().apply { lines.forEach { put(it.toJson()) } })
 
         companion object {
@@ -125,7 +127,7 @@ object Gst {
                     o.optString("seller"), o.optString("buyer"), o.optString("party"), o.optString("inum"),
                     o.optString("idt"), o.optString("pos"), o.optDouble("value", 0.0),
                     MutableList(arr.length()) { Line.from(arr.getJSONObject(it)) }, o.optString("notes"), o.optString("calc"),
-                    o.optDouble("other", 0.0), o.optString("otherLabel"), o.optBoolean("rcm", false)
+                    o.optDouble("other", 0.0), o.optString("otherLabel"), o.optBoolean("rcm", false), o.optString("src")
                 )
             }
         }
@@ -134,7 +136,11 @@ object Gst {
     class R1(
         var gstin: String = "", var fp: String = "", val invs: MutableList<Inv> = mutableListOf(),
         /** true = mahina user ne khud chuna, bill ki date se nahi badlega */
-        var fpManual: Boolean = false
+        var fpManual: Boolean = false,
+        /** GST rate used when a bill does not show one (e.g. handwritten bills) */
+        var defaultRate: Double = 18.0,
+        /** HSN/SAC used when a bill does not show one */
+        var defaultHsn: String = ""
     ) {
         /** Mahina khud chuna ho to wahi, warna bills me sabse aakhri mahina */
         fun autoFp() {
@@ -156,7 +162,7 @@ object Gst {
     fun load(c: Context): R1 = try {
         val o = JSONObject(r1File(c).readText())
         val arr = o.optJSONArray("invs") ?: JSONArray()
-        R1(o.optString("gstin"), o.optString("fp"), MutableList(arr.length()) { Inv.from(arr.getJSONObject(it)) }, o.optBoolean("fpManual", false))
+        R1(o.optString("gstin"), o.optString("fp"), MutableList(arr.length()) { Inv.from(arr.getJSONObject(it)) }, o.optBoolean("fpManual", false), o.optDouble("defaultRate", 18.0), o.optString("defaultHsn"))
     } catch (e: Exception) {
         R1()
     }
@@ -164,7 +170,7 @@ object Gst {
     private fun clientFile(c: Context, gstin: String) = File(c.filesDir, "r1_client_${gstin.uppercase()}.json")
 
     fun save(c: Context, r: R1) {
-        val o = JSONObject().put("gstin", r.gstin).put("fp", r.fp).put("fpManual", r.fpManual)
+        val o = JSONObject().put("gstin", r.gstin).put("fp", r.fp).put("fpManual", r.fpManual).put("defaultRate", r.defaultRate).put("defaultHsn", r.defaultHsn)
             .put("invs", JSONArray().apply { r.invs.forEach { put(it.toJson()) } })
         val txt = o.toString()
         r1File(c).writeText(txt)
@@ -200,6 +206,47 @@ object Gst {
     private const val DATE_RX = "(\\d{1,2}[-/. ](?:\\d{1,2}|[A-Za-z]{3,9})[-/. ,]+\\d{2,4})"
     private val IC = setOf(RegexOption.IGNORE_CASE)
 
+    /**
+     * Client defaults for bills that do not show them (handwritten bills): fills a missing HSN and,
+     * where the tax was worked out from the total, works it out again at the client's rate.
+     */
+    fun applyDefaults(v: Inv, hsn: String, rate: Double, own: String) {
+        if (hsn.isNotBlank()) v.lines.filter { !Regex("^\\d{4,8}$").matches(it.hsn) }.forEach { it.hsn = hsn }
+        val inferred = v.notes.contains("Tax not shown")
+        if (inferred && v.lines.size == 1 && v.value > 0) {
+            val l = v.lines[0]
+            val r = nearRate(rate)
+            val base = r2((v.value - v.other) / (1 + r / 100))
+            val tt = r2(v.value - v.other - base)
+            l.rt = r; l.txval = base
+            if (l.iamt > 0) { l.iamt = tt } else { l.camt = r2(tt / 2); l.samt = r2(tt - r2(tt / 2)) }
+        }
+        v.notes = v.notes.split(" • ").filter { it.isNotBlank() }
+            .filterNot { hsn.isNotBlank() && it.startsWith("HSN/SAC") }
+            .map { if (it.startsWith("Tax not shown") && v.lines.size == 1) "Tax not shown on the bill: worked out at ${numStr(v.lines[0].rt)}% from the total (tax-inclusive), check the rate" else it }
+            .joinToString(" • ")
+    }
+
+    /** Total written by hand: OCR often reads 0 as o/O and 1 as l/I/| */
+    fun handTotal(lines: List<String>): Double? {
+        fun amount(s: String): Double? = Regex("[0-9oOlI|,.]{3,}").findAll(s)
+            .map { it.value.trim('.', ',') }
+            .filter { v -> v.count { it.isDigit() } >= 2 }
+            .mapNotNull { v -> v.replace(Regex("[oO]"), "0").replace(Regex("[lI|]"), "1").replace(",", "").toDoubleOrNull() }
+            .filter { it >= 10 }.lastOrNull()
+        for (label in listOf(Regex("grand\\s*total", IC), Regex("^\\s*total\\b", IC))) {
+            val i = lines.indexOfLast { label.containsMatchIn(it) }
+            if (i < 0) continue
+            val after = label.find(lines[i])!!.range.last + 1
+            amount(lines[i].substring(after))?.let { return it }
+            for (k in i + 1..minOf(i + 2, lines.size - 1)) {
+                if (Regex("[A-Za-z]{4,}").containsMatchIn(lines[k])) break
+                amount(lines[k])?.let { return it }
+            }
+        }
+        return null
+    }
+
     private fun num(s: String) = s.replace(",", "").toDoubleOrNull() ?: 0.0
 
     fun normDate(v0: String): String {
@@ -218,6 +265,14 @@ object Gst {
             return "${it.groupValues[3]}-${it.groupValues[2]}-${it.groupValues[1]}"
         }
         return v
+    }
+
+    /** A valid date within the last three years or next year; anything else is treated as unread */
+    fun plausibleDate(d: String): Boolean {
+        if (!dateOk(d)) return false
+        val y = d.substring(6).toInt()
+        val now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        return y in (now - 3)..(now + 1)
     }
 
     fun dateOk(d: String) = Regex("^(0[1-9]|[12]\\d|3[01])-(0[1-9]|1[0-2])-20\\d{2}$").matches(d)
@@ -241,14 +296,15 @@ object Gst {
             "(?:invoice|inv|bill)\\.?\\s*(?:no|number|num|#)\\.?\\s*[:\\-]?\\s*([A-Za-z0-9][A-Za-z0-9/\\-_.]{0,24})", IC
         ).find(t) ?: return ""
         val v = m.groupValues[1].trimEnd('.', ',', '-')
-        return if (v.any { it.isDigit() }) v.take(16) else ""
+        // unreadable (e.g. handwritten) numbers are left blank rather than filled with garbage
+        return if (v.any { it.isDigit() } && Regex("^[A-Za-z0-9/-]{1,16}$").matches(v)) v else ""
     }
 
     /**
      * Bill ka text padh kar jitna mil sake utna bharta hai.
      * Jo nahi mila wo "notes" me likhta hai, taaki check screen pe user bhar de.
      */
-    fun parse(text: String, own: String): Inv {
+    fun parse(text: String, own: String, defaultRate: Double = 18.0): Inv {
         val t = text.replace(Regex("₹|Rs\\.?|INR"), " ").replace('\t', ' ')
         val lines = t.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         val inv = Inv()
@@ -263,7 +319,7 @@ object Gst {
         val dm = Regex("(?:invoice|inv|bill)\\.?\\s*date\\s*[:\\-]?\\s*$DATE_RX", IC).find(t)
             ?: Regex("\\bdated?\\s*[:\\-]?\\s*$DATE_RX", IC).find(t)
             ?: Regex(DATE_RX).find(t)
-        inv.idt = dm?.let { normDate(it.groupValues[1]) } ?: ""
+        inv.idt = dm?.let { normDate(it.groupValues[1]) }?.takeIf { plausibleDate(it) } ?: ""
 
         fun amtOn(rx: Regex): Double? {
             var v: Double? = null
@@ -281,7 +337,7 @@ object Gst {
         val ig = amtOn(Regex("\\bigst\\b", IC)) ?: 0.0
         val cs = amtOn(Regex("\\bcess\\b", IC)) ?: 0.0
         val totRx = Regex("(?:grand|invoice|net|bill)\\s*total|total\\s*(?:invoice\\s*)?(?:amount|value)|amount\\s*payable|total\\s*amt|^total\\b", IC)
-        var tot = amtOn(totRx)
+        var tot = amtOn(totRx) ?: handTotal(lines)
         val tax = cg + sg + ig + cs
 
         // Tax ke baad aur Grand Total se pehle: freight, packing, round off, discount jaisi rakam
@@ -320,6 +376,8 @@ object Gst {
         var rt = if (ig > 0) pct(Regex("\\bigst\\b[^%\\n]{0,12}?(\\d+(?:\\.\\d+)?)\\s*%", IC)) ?: 0.0
         else (pct(Regex("\\bcgst\\b[^%\\n]{0,12}?(\\d+(?:\\.\\d+)?)\\s*%", IC)) ?: 0.0) * 2
         if (rt == 0.0 && tax > 0 && (tx ?: 0.0) > 0) rt = (cg + sg + ig) / tx!! * 100
+        // no tax shown at all (common on handwritten bills): use the client's usual rate
+        if (rt == 0.0 && tax == 0.0) rt = defaultRate
         rt = nearRate(rt)
 
         // Rate-wise tax table (Busy/Tally): "Tax Rate | Taxable | CGST | SGST | Total" ke neeche "5% ..." "18% ..."
@@ -343,6 +401,17 @@ object Gst {
             }
             // jaanch: har rate ka tax rate ke hisaab se ho, warna table pe bharosa mat karo
             if (groups.any { (r, g) -> abs(g[0] * r / 100 - (g[1] + g[2] + g[3])) > max(1.5, g[0] * 0.003) }) groups.clear()
+        }
+        // Bill shows only a total and no tax (typical handwritten bill): treat the total as tax-inclusive
+        if (groups.isEmpty() && tax == 0.0 && (tot ?: 0.0) > 0 && rt > 0) {
+            val home = ownU.ifEmpty { inv.seller }.take(2)
+            val intra = inv.buyer.isEmpty() || inv.buyer.take(2) == home
+            val base = r2((tot!! - adj) / (1 + rt / 100))
+            val tt = r2(tot!! - adj - base)
+            tx = base
+            groups[rt] = if (intra) doubleArrayOf(base, 0.0, r2(tt / 2), r2(tt - r2(tt / 2)), 0.0)
+            else doubleArrayOf(base, tt, 0.0, 0.0, 0.0)
+            notes += "Tax not shown on the bill: worked out at ${numStr(rt)}% from the total (tax-inclusive), check the rate"
         }
         if (groups.isEmpty()) groups[rt] = doubleArrayOf(tx ?: 0.0, ig, cg, sg, cs)
         else if (tx == null || groups.size > 1) tx = r2(groups.values.sumOf { it[0] })
@@ -404,14 +473,18 @@ object Gst {
         }
         inv.rcm = Regex("reverse\\s*charge\\s*(?:applicable)?\\s*[:\\-]?\\s*(y|yes)\\b", IC).containsMatchIn(t)
 
-        // Party ka naam: "Billed to / Bill to / Buyer" ke baad wali line
-        lines.indexOfFirst { Regex("^(billed\\s*to|bill\\s*to|buyer|sold\\s*to|party|customer)\\b", IC).containsMatchIn(it) }.takeIf { it >= 0 }?.let { i ->
-            val same = lines[i].substringAfter(":", "").replace(Regex("(shipped|ship)\\s*to.*", IC), "").trim()
-            val nm = if (same.length > 2) same else lines.getOrNull(i + 1) ?: ""
-            val half = nm.trim()
-            // Billed to / Shipped to dono ek line me ho to naam do baar aata hai
-            val dup = half.length > 6 && half.length % 2 == 1 && half.substring(0, half.length / 2).trim() == half.substring(half.length / 2 + 1).trim()
-            inv.party = (if (dup) half.substring(0, half.length / 2) else half).trim().take(40)
+        // Recipient name: after "Billed to / Bill to / Buyer / M/S"
+        lines.indexOfFirst { Regex("^(billed\\s*to|bill\\s*to|buyer|sold\\s*to|customer|m\\s*/\\s*s)\\b", IC).containsMatchIn(it) }.takeIf { it >= 0 }?.let { i ->
+            val same = lines[i].replace(Regex("^(billed\\s*to|bill\\s*to|buyer|sold\\s*to|customer|m\\s*/\\s*s)\\s*[:.\\-]*", IC), "")
+                .replace(Regex("(shipped|ship)\\s*to.*", IC), "").trim()
+            val nm = (if (same.length > 2) same else lines.getOrNull(i + 1) ?: "").replace(Regex("\\.{2,}"), " ").trim()
+            // Billed to / Shipped to on one line repeats the name
+            val dup = nm.length > 6 && nm.length % 2 == 1 && nm.substring(0, nm.length / 2).trim() == nm.substring(nm.length / 2 + 1).trim()
+            val name = (if (dup) nm.substring(0, nm.length / 2) else nm).trim().take(40)
+            val letters = name.count { it.isLetter() || it == ' ' || it == '&' }
+            val labels = Regex("gstin|mob|address|transport|invoice|date|phone|state", IC)
+            // keep only names that read like names; unreadable handwriting is left blank
+            if (name.length >= 3 && letters >= name.length * 0.8 && !labels.containsMatchIn(name)) inv.party = name
         }
 
         // Place of supply
@@ -434,20 +507,26 @@ object Gst {
     /**
      * Kai pages: naya invoice number aane pe naya bill, bina number wala page pichhle bill ka hissa.
      */
-    fun parsePages(pages: List<String>, own: String): List<Inv> {
+    fun parsePages(pages: List<String>, own: String, srcs: List<String> = emptyList(), defaultRate: Double = 18.0): List<Inv> {
         val groups = mutableListOf<StringBuilder>()
+        val first = mutableListOf<Int>()
         var cur = ""
-        for (p in pages) {
-            if (p.isBlank()) continue
+        pages.forEachIndexed { i, p ->
             val n = findInum(p)
-            if (groups.isEmpty() || (n.isNotEmpty() && n != cur)) {
+            // every page that looks like a new invoice (or has its own heading) starts a new bill
+            val fresh = groups.isEmpty() || (n.isNotEmpty() && n != cur) ||
+                (n.isEmpty() && Regex("tax\\s*/?\\s*sel+\\s*invoice|tax\\s*invoice|invoice\\s*no", IC).containsMatchIn(p))
+            if (fresh) {
                 groups += StringBuilder(p)
-                if (n.isNotEmpty()) cur = n
+                first += i
+                cur = n
             } else {
                 groups.last().append('\n').append(p)
             }
         }
-        return groups.map { parse(it.toString(), own) }
+        return groups.mapIndexed { k, g ->
+            parse(g.toString(), own, defaultRate).also { it.src = srcs.getOrNull(first[k]) ?: "" }
+        }
     }
 
     // ---------------- Jaanch ----------------
@@ -489,6 +568,8 @@ object Gst {
      */
     fun fixCalc(v: Inv, own: String): String? {
         if (v.lines.isEmpty()) return null
+        // nothing was read (no taxable value and no invoice value): there is nothing to correct
+        if (v.txval() <= 0 && v.value <= 0) return null
         val home = own.ifEmpty { v.seller }.take(2)
         val intra = if (STATES.containsKey(home) && STATES.containsKey(v.pos)) v.pos == home
         else v.lines.any { it.camt > 0 || it.samt > 0 }
