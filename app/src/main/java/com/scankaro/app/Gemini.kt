@@ -72,7 +72,7 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         val list = try { listModels(key) } catch (e: Error) {
             if (e.net || e.badKey) throw e
             emptyList()
-        }.ifEmpty { listOf("models/gemini-flash-latest", "models/gemini-flash-lite-latest") }
+        }.ifEmpty { listOf("models/gemini-flash-latest", "models/gemini-flash-lite-latest", "models/gemma-3-27b-it") }
         prefs(c).edit().putString("models", list.joinToString(",")).apply()
         return list
     }
@@ -82,16 +82,22 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
             catch (e: Exception) { throw netError(e) }
         check(code, text)
         val arr = JSONObject(text).optJSONArray("models") ?: JSONArray()
-        val names = (0 until arr.length()).map { arr.getJSONObject(it) }
+        val all = (0 until arr.length()).map { arr.getJSONObject(it) }
             .filter { m -> (m.optJSONArray("supportedGenerationMethods")?.toString() ?: "").contains("generateContent") }
             .map { it.optString("name") }
-            .filter { it.contains("flash") && !Regex("image|tts|audio|live|embed|robotics|computer|exp", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        val names = all.filter { it.contains("flash") && !Regex("image|tts|audio|live|embed|robotics|computer|exp", RegexOption.IGNORE_CASE).containsMatchIn(it) }
+        // Gemma (open model on the same key): much larger free daily limit, reads images too
+        val gemma = all.filter { it.contains("gemma", true) && !Regex("embed|\\d+n|e\\d+b", RegexOption.IGNORE_CASE).containsMatchIn(it.substringAfter("gemma")) }
+            .sortedWith(compareByDescending<String> { versionOf(it.replace("gemma", "gemini")) }.thenByDescending { sizeOf(it) })
+            .take(2)
         fun rank(n: String) = (if (n.contains("preview")) 2 else 0) + (if (n.contains("lite")) 1 else 0)
         val latest = names.filter { it.endsWith("-latest") }.sortedBy { rank(it) }
         val versioned = names.filterNot { it.endsWith("-latest") }
             .sortedWith(compareBy<String> { rank(it) }.thenByDescending { versionOf(it) })
-        return (latest + versioned).distinct().take(8)
+        return ((latest + versioned).distinct().take(6) + gemma).distinct()
     }
+
+    private fun sizeOf(name: String): Int = Regex("(\\d+)b", RegexOption.IGNORE_CASE).find(name.substringAfter("gemma"))?.groupValues?.get(1)?.toIntOrNull() ?: 0
 
     private fun versionOf(name: String): Double =
         Regex("(\\d+(?:\\.\\d+)?)").find(name.substringAfter("gemini-"))?.value?.toDoubleOrNull() ?: 0.0
@@ -112,12 +118,17 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
         val key = key(c)
         if (key.isBlank()) throw Error("No Gemini key", badKey = true)
         val img = Base64.encodeToString(image.readBytes(), Base64.NO_WRAP)
-        val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray()
-                .put(JSONObject().put("text", PROMPT.trim()))
-                .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img))))))
-            .put("generationConfig", JSONObject().put("temperature", 0).put("responseMimeType", "application/json"))
-            .toString()
+        fun body(model: String): String {
+            val cfg = JSONObject().put("temperature", 0)
+            // Gemma does not take the JSON switch; the prompt already asks for JSON only
+            if (!model.contains("gemma")) cfg.put("responseMimeType", "application/json")
+            return JSONObject()
+                .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray()
+                    .put(JSONObject().put("text", PROMPT.trim()))
+                    .put(JSONObject().put("inline_data", JSONObject().put("mime_type", "image/jpeg").put("data", img))))))
+                .put("generationConfig", cfg)
+                .toString()
+        }
         var list = models(c, key)
         var refreshed = false
         var netTries = 0
@@ -132,7 +143,7 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
                 if (next - now <= 65000L) { Thread.sleep(maxOf(1000L, next - now)); continue }
                 throw lastErr ?: Error("Gemini free limit reached for today. Try again later (it resets at about 1:30 PM India time).", limit = true)
             }
-            val (code, text) = try { http("POST", BASE + m + ":generateContent", key, body) }
+            val (code, text) = try { http("POST", BASE + m + ":generateContent", key, body(m)) }
                 catch (e: Exception) {
                     // mobile networks drop long requests now and then: try again twice
                     if (netTries < 2) { netTries++; Thread.sleep(3000L); continue }
@@ -150,6 +161,10 @@ Rules: copy only what is written on the bill; leave a field empty ("" or 0) if i
                     coolUntil[m] = now + if (perDay) 6 * 3600_000L else ((wait ?: 30L) + 2) * 1000L
                     lastErr = Error("Gemini free limit reached for today on all models. Try again later (it resets at about 1:30 PM India time).", limit = true)
                     continue
+                }
+                code == 400 && !text.contains("API key", true) && list.size > 1 -> {
+                    // this model does not accept the request (e.g. no image support): skip it
+                    coolUntil[m] = Long.MAX_VALUE; continue
                 }
                 code == 503 || code == 500 -> {
                     // model overloaded: rest it briefly and use another one
