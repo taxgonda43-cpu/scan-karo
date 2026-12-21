@@ -88,6 +88,8 @@ class MainActivity : BaseActivity() {
 
     override fun onResume() {
         super.onResume()
+        Setup.resume(this)
+        Setup.check(this)
         if (tab == 3) showTab(3) else onDocsChanged()
     }
 
